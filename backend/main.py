@@ -1,3 +1,7 @@
+import os
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, UploadFile, File, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,7 +23,22 @@ from backend.services.fraud_service import (
     DEFAULT_THRESHOLD,
     FEATURES,
     predict_credit_card_fraud,
+    predict_with_model,
+    compare_transaction_models,
+    get_ml_catalog,
+    preload_all_models,
 )
+from backend.services.graph_ml_service import (
+    get_gnn_metadata,
+    run_graph_ml_analytics,
+)
+from backend.services.explainability_service import (
+    get_global_shap_summary,
+    explain_transaction_prediction,
+    explain_graph_transaction_by_id,
+)
+from backend.services.neo4j_service import neo4j_service
+from backend.routes.ai_assistant import router as ai_assistant_router
 from backend.services.transaction_data_service import (
     load_sample_dataset,
     get_active_transactions,
@@ -41,6 +60,11 @@ app = FastAPI(
     version="1.0.0",
 )
 
+
+@app.on_event("startup")
+def warm_models_on_startup():
+    preload_all_models()
+
 # Enable CORS for frontend development
 app.add_middleware(
     CORSMiddleware,
@@ -49,6 +73,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(ai_assistant_router)
 
 
 FRONTEND_DIST_DIR = Path(__file__).resolve().parents[1] / "frontend" / "dist"
@@ -266,6 +292,165 @@ async def paypal_capture_order(request: PayPalCaptureRequest):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+# ==============================================================================
+# MACHINE LEARNING, DEEP LEARNING & PYG GRAPH ANALYTICS ROUTES
+# ==============================================================================
+
+class GraphMLParams(BaseModel):
+    k_clusters: Optional[int] = Field(None, ge=2, le=10)
+    dbscan_eps: float = Field(1.6, gt=0.1, le=10.0)
+    dbscan_min_samples: int = Field(3, ge=2, le=20)
+
+
+@app.get("/ml/catalog")
+def ml_catalog():
+    """Returns real benchmark metrics, trained model statuses, and sample payloads for all ML & DL models."""
+    catalog = get_ml_catalog()
+    catalog["graph_neural_network"] = get_gnn_metadata()
+    return catalog
+
+
+@app.post("/ml/predict/{model_name}")
+def ml_predict_specific(model_name: str, transaction: Dict[str, float]):
+    """Run transaction fraud/anomaly inference using a selected ML or Deep Learning model."""
+    try:
+        return predict_with_model(transaction, model_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/ml/compare-transaction")
+def ml_compare_transaction(transaction: Dict[str, float]):
+    """Compare all 5 trained transaction-level ML/DL models simultaneously on one transaction."""
+    try:
+        return compare_transaction_models(transaction)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/ml/graph-analytics")
+def ml_graph_analytics_get(
+    k_clusters: Optional[int] = Query(None, ge=2, le=10),
+    dbscan_eps: float = Query(1.6, gt=0.1, le=10.0),
+    dbscan_min_samples: int = Query(3, ge=2, le=20),
+):
+    """Runs NetworkX + K-Means + DBSCAN + Account Isolation Forest + PyTorch Geometric GNN on active dataset."""
+    records = get_active_transactions()
+    return run_graph_ml_analytics(
+        transactions=records,
+        k_clusters=k_clusters,
+        dbscan_eps=dbscan_eps,
+        dbscan_min_samples=dbscan_min_samples,
+    )
+
+
+@app.post("/ml/graph-analytics/run")
+def ml_graph_analytics_post(params: GraphMLParams):
+    """Runs interactive Graph ML clustering & PyTorch Geometric GNN scoring with tuned hyperparameters."""
+    records = get_active_transactions()
+    return run_graph_ml_analytics(
+        transactions=records,
+        k_clusters=params.k_clusters,
+        dbscan_eps=params.dbscan_eps,
+        dbscan_min_samples=params.dbscan_min_samples,
+    )
+
+
+# ==============================================================================
+# MODULE 1: SHAP EXPLAINABLE AI (XAI) ROUTES
+# ==============================================================================
+
+class ExplainabilityPredictRequest(BaseModel):
+    model_name: str = Field("xgboost", description="xgboost, random_forest, or logistic_regression")
+    transaction: Dict[str, float]
+
+
+class ExplainabilityTransactionRequest(BaseModel):
+    model_name: str = Field("xgboost")
+    transaction_features: Optional[Dict[str, float]] = None
+
+
+@app.get("/explainability/summary/{model_name}")
+def explainability_global_summary(model_name: str, refresh: bool = Query(False)):
+    """Returns global SHAP feature importance and beeswarm summary distributions."""
+    try:
+        return get_global_shap_summary(model_name, force_recompute=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/explainability/predict")
+def explainability_predict_transaction(payload: ExplainabilityPredictRequest):
+    """Predict fraud & generate exact SHAP waterfall and feature contribution explanations."""
+    try:
+        return explain_transaction_prediction(payload.transaction, model_name=payload.model_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/explainability/transaction/{transaction_id}")
+def explainability_by_transaction_id(
+    transaction_id: str,
+    payload: Optional[ExplainabilityTransactionRequest] = None,
+):
+    """Generates SHAP explanation for an active dataset transaction by ID."""
+    model_name = payload.model_name if payload else "xgboost"
+    tx_feats = payload.transaction_features if payload else None
+    try:
+        return explain_graph_transaction_by_id(
+            transaction_id=transaction_id,
+            model_name=model_name,
+            transaction_features=tx_feats,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+# ==============================================================================
+# MODULE 2: NEO4J FRAUD RING VISUALIZATION & GRAPH QUERY ROUTES
+# ==============================================================================
+
+@app.get("/graph/overview")
+def graph_overview():
+    """Returns Neo4j/synced graph entity counts, relationships, nodes, edges, and Cypher queries."""
+    return neo4j_service.get_overview()
+
+
+@app.get("/graph/accounts/{account_id}")
+def graph_account_details(account_id: str):
+    """Retrieves Neo4j account/merchant profile, GNN/NetworkX risk scores, and connections."""
+    try:
+        return neo4j_service.get_account_details(account_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/graph/fraud-rings")
+def graph_fraud_rings():
+    """Discovers circular cycles, high-frequency bursts, intermediary funnels, and DBSCAN clusters."""
+    return neo4j_service.get_fraud_rings()
+
+
+@app.get("/graph/suspicious-transactions")
+def graph_suspicious_transactions():
+    """Lists suspicious Transaction nodes enriched with risk labels and patterns."""
+    return neo4j_service.get_suspicious_transactions()
+
+
+@app.post("/graph/sync")
+def graph_sync():
+    """Imports and syncs active transactions + ML/GNN risk scores into Neo4j."""
+    return neo4j_service.sync_transactions()
+
+
 # Static files and Single-Page Application (SPA) serving for unified deployment
 if FRONTEND_DIST_DIR.exists():
     if (FRONTEND_DIST_DIR / "assets").exists():
@@ -274,7 +459,7 @@ if FRONTEND_DIST_DIR.exists():
     @app.get("/{full_path:path}")
     def serve_frontend_spa(full_path: str):
         # Prevent intercepting API/docs routes if unmatched
-        if full_path.startswith(("api", "docs", "openapi.json", "health", "fraud", "graph", "dashboard", "paypal")):
+        if full_path.startswith(("api", "docs", "openapi.json", "health", "fraud", "graph", "dashboard", "paypal", "ml", "explainability", "ai")):
             raise HTTPException(status_code=404, detail="Not Found")
         target_file = FRONTEND_DIST_DIR / full_path
         if full_path and target_file.is_file():

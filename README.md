@@ -148,6 +148,67 @@ Open `http://localhost:5173` in your browser.
 | `GET` | `/paypal/status` | PayPal credentials and configuration check |
 | `POST` | `/paypal/create-order`| Creates PayPal Sandbox payment order |
 | `POST` | `/paypal/capture-order`| Captures approved PayPal Sandbox order |
+| `GET` | `/ml/catalog` | Full ML/DL benchmark metrics & PyG GNN metadata |
+| `POST` | `/ml/predict/{model_name}` | Inference with `logistic_regression`, `random_forest`, `xgboost`, `isolation_forest`, `autoencoder` |
+| `POST` | `/ml/compare-transaction` | Side-by-side 5-model consensus evaluation |
+| `POST` | `/ml/graph-analytics/run` | NetworkX + K-Means + DBSCAN + PyG GNN on active dataset |
+| `GET` | `/explainability/summary/{model_name}` | Global SHAP feature importance & beeswarm summary (`xgboost`, `random_forest`, `logistic_regression`) |
+| `POST` | `/explainability/predict` | SHAP local waterfall & feature impact explanation for transaction vector |
+| `POST` | `/explainability/transaction/{tx_id}` | SHAP explanation + graph evidence for active dataset transaction ID |
+| `GET` | `/graph/overview` | Neo4j/NetworkX entities (`Account`, `Merchant`, `Transaction`) & relationships |
+| `GET` | `/graph/accounts/{account_id}` | Neo4j account risk profile, counterparties, and GNN/cluster telemetry |
+| `GET` | `/graph/fraud-rings` | Discovered circular loops, high-frequency bursts, intermediary funnels, DBSCAN clusters |
+| `GET` | `/graph/suspicious-transactions` | Flagged `Transaction` entities & triggered fraud patterns |
+| `POST` | `/graph/sync` | Sync active transactions + ML/GNN risk scores into Neo4j |
+| `GET` | `/ai/health` | AI Assistant LLM provider, ChromaDB RAG, and 9-tool health check |
+| `GET` | `/ai/suggestions` | Starter investigative questions |
+| `POST` | `/ai/chat` | Conversational fraud investigation with tool calling, RAG, & SSE streaming |
+| `GET` | `/ai/conversations` | List saved SQLite investigation conversations |
+| `GET` | `/ai/conversations/{id}` | Retrieve conversation thread messages |
+| `DELETE` | `/ai/conversations/{id}` | Delete a stored conversation |
+| `POST` | `/ai/investigation-report` | Generate structured JSON/Markdown report across ML, SHAP, and Neo4j |
+| `GET` | `/ai/investigation-report/{id}/pdf` | Download formal investigation report as PDF |
+
+---
+
+## 6.6 AI Investigation Assistant Configuration
+
+Configure optional LLM credentials in `.env`:
+```env
+# auto (uses Gemini if GEMINI_API_KEY set, OpenAI if OPENAI_API_KEY set, otherwise Grounded Local Tool-Orchestrator)
+LLM_PROVIDER=auto
+GEMINI_API_KEY=your_gemini_api_key_here
+OPENAI_API_KEY=your_openai_api_key_here
+LLM_MODEL=gemini-2.5-flash
+```
+Even without paid LLM API keys, the assistant executes all 9 read-only tools (`get_transaction_details`, `predict_transaction_fraud`, `explain_transaction_with_shap`, `compare_ml_models`, `get_account_risk`, `find_connected_accounts`, `discover_fraud_rings`, `get_graph_statistics`, `generate_investigation_report`) and ChromaDB RAG retrieval directly against your real trained models and active transaction graph.
+
+---
+
+## 6.5 Neo4j Setup & Sample Cypher Queries
+
+Configure optional Neo4j credentials in `.env` (never hardcode credentials in source):
+```env
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=your_password
+NEO4J_DATABASE=neo4j
+```
+If Neo4j is not running locally, FraudRing AI automatically runs a synchronized NetworkX projection preserving identical `Account`, `Merchant`, `Transaction`, `SENT_TO`, `RECEIVED_FROM`, `INITIATED`, and `PAID_TO` schemas.
+
+**Sample Cypher Queries:**
+```cypher
+// 1. Discover Circular Laundering Rings (3 to 5 hops)
+MATCH path = (a:Account)-[:SENT_TO*3..5]->(a)
+WHERE a.is_suspicious = true
+RETURN path, a.account_id, a.risk_score LIMIT 25;
+
+// 2. Discover Intermediary Mule Funnels
+MATCH (s:Account)-[r1:SENT_TO]->(hub:Account)-[r2:SENT_TO]->(dest)
+WITH hub, count(DISTINCT s) AS sender_count, collect(DISTINCT r1.transaction_id) AS tx_ids
+WHERE sender_count >= 3
+RETURN hub.account_id, sender_count, tx_ids;
+```
 
 ---
 

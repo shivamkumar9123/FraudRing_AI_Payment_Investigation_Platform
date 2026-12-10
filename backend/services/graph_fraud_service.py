@@ -74,19 +74,19 @@ class GraphFraudEngine:
             simple_digraph.add_edge(u, v)
 
         cycles = []
-        for cycle in nx.simple_cycles(simple_digraph):
+        seen_cycles_set = set()
+        for cycle in nx.simple_cycles(simple_digraph, length_bound=self.max_cycle_length):
             if 3 <= len(cycle) <= self.max_cycle_length:
+                cycle_tuple = tuple(sorted(cycle))
+                if cycle_tuple in seen_cycles_set:
+                    continue
+                seen_cycles_set.add(cycle_tuple)
                 cycles.append(cycle)
-            elif len(cycle) > self.max_cycle_length:
-                continue
+                if len(cycles) >= 40:
+                    break
 
         # For each cycle found, gather transactions that form this cycle
-        seen_cycles_set = set()
         for cycle in cycles:
-            cycle_tuple = tuple(sorted(cycle))
-            if cycle_tuple in seen_cycles_set:
-                continue
-            seen_cycles_set.add(cycle_tuple)
 
             cycle_txs = []
             cycle_nodes = list(cycle)
@@ -237,6 +237,8 @@ class GraphFraudEngine:
                                 },
                             )
                         )
+                        if len(detections) >= 60:
+                            return detections
         return detections
 
     def detect_multi_hop_chains(
@@ -246,8 +248,16 @@ class GraphFraudEngine:
         # Find paths of length >= 3 hops where each subsequent edge timestamp > previous within total window
         # We perform DFS paths up to length 4 hops
         tx_by_id = {tx.transaction_id: tx for tx in transactions}
+        dfs_steps = 0
+        max_dfs_steps = 4000
+        max_chains = 50
 
         def find_chains(current_node: str, current_path: List[str], current_txs: List[str], start_time: float):
+            nonlocal dfs_steps
+            dfs_steps += 1
+            if dfs_steps > max_dfs_steps or len(detections) >= max_chains:
+                return
+
             if len(current_path) >= self.multi_hop_min_length + 1:
                 total_duration = _to_epoch(tx_by_id[current_txs[-1]].timestamp) - start_time
                 if total_duration <= self.multi_hop_max_window_sec:
@@ -271,6 +281,8 @@ class GraphFraudEngine:
 
             last_tx_time = _to_epoch(tx_by_id[current_txs[-1]].timestamp) if current_txs else start_time
             for _, nxt, data in G.out_edges(current_node, data=True):
+                if dfs_steps > max_dfs_steps or len(detections) >= max_chains:
+                    break
                 if nxt in current_path:
                     continue  # avoid cycles here
                 nxt_time = data["epoch"]
@@ -279,7 +291,11 @@ class GraphFraudEngine:
 
         # Search from nodes that have in-degree 0 or are start of flows
         for node in G.nodes():
+            if dfs_steps > max_dfs_steps or len(detections) >= max_chains:
+                break
             for _, nxt, data in G.out_edges(node, data=True):
+                if dfs_steps > max_dfs_steps or len(detections) >= max_chains:
+                    break
                 find_chains(nxt, [node, nxt], [data["transaction_id"]], data["epoch"])
 
         # Deduplicate redundant sub-chains
@@ -390,18 +406,21 @@ class GraphFraudEngine:
         all_patterns.extend(self.detect_repeated_interactions(G, transactions))
         all_patterns.extend(self.detect_velocity_anomalies(G, transactions))
 
-        # Cluster patterns into cohesive SuspiciousGroups based on shared accounts/transactions
-        # Build an undirected pattern adjacency graph
+        # Cluster patterns into cohesive SuspiciousGroups in O(P) via inverted index
         pat_graph = nx.Graph()
+        acc_to_pats = defaultdict(list)
+        tx_to_pats = defaultdict(list)
+
         for idx, pat in enumerate(all_patterns):
             pat_graph.add_node(idx)
-
-        for i in range(len(all_patterns)):
-            for j in range(i + 1, len(all_patterns)):
-                shared_accs = set(all_patterns[i].accounts_involved).intersection(all_patterns[j].accounts_involved)
-                shared_txs = set(all_patterns[i].transactions_involved).intersection(all_patterns[j].transactions_involved)
-                if shared_accs or shared_txs:
-                    pat_graph.add_edge(i, j)
+            for acc in pat.accounts_involved:
+                for prev_idx in acc_to_pats[acc]:
+                    pat_graph.add_edge(prev_idx, idx)
+                acc_to_pats[acc].append(idx)
+            for tid in pat.transactions_involved:
+                for prev_idx in tx_to_pats[tid]:
+                    pat_graph.add_edge(prev_idx, idx)
+                tx_to_pats[tid].append(idx)
 
         groups: List[SuspiciousGroup] = []
         group_counter = 1

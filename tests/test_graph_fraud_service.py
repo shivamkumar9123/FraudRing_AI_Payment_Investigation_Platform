@@ -87,3 +87,29 @@ def test_isolated_accounts_and_empty_dataset(engine):
     resp_iso = engine.analyze(txs)
     assert resp_iso.summary.total_transactions == 1
     assert len(resp_iso.groups) == 0
+
+
+def test_dense_graph_bounded_cycle_and_dfs_performance(engine):
+    import random
+    import time
+
+    rng = random.Random(42)
+    accounts = [f"U{i}" for i in range(100, 160)]
+    txs = []
+    for i in range(500):
+        u, v = rng.sample(accounts, 2)
+        txs.append(
+            TransactionRecord(
+                transaction_id=f"DENSE_{i:04d}",
+                sender_id=u,
+                receiver_id=v,
+                amount=round(rng.uniform(50.0, 5000.0), 2),
+                timestamp=f"2026-11-01T{10 + (i % 10):02d}:{(i % 60):02d}:00Z",
+            )
+        )
+
+    t0 = time.perf_counter()
+    resp = engine.analyze(txs)
+    elapsed = time.perf_counter() - t0
+    assert resp.summary.total_transactions == 500
+    assert elapsed < 2.0, f"Dense graph analysis took too long: {elapsed:.2f}s"

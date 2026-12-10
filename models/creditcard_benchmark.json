@@ -1,0 +1,225 @@
+{
+  "dataset": "creditcard.csv",
+  "total_rows": 284807,
+  "train_rows": 227845,
+  "test_rows": 56962,
+  "missing_values": 0,
+  "test_fraud_count": 98,
+  "features": [
+    "Time",
+    "V1",
+    "V2",
+    "V3",
+    "V4",
+    "V5",
+    "V6",
+    "V7",
+    "V8",
+    "V9",
+    "V10",
+    "V11",
+    "V12",
+    "V13",
+    "V14",
+    "V15",
+    "V16",
+    "V17",
+    "V18",
+    "V19",
+    "V20",
+    "V21",
+    "V22",
+    "V23",
+    "V24",
+    "V25",
+    "V26",
+    "V27",
+    "V28",
+    "Amount"
+  ],
+  "models": {
+    "logistic_regression": {
+      "name": "Logistic Regression",
+      "category": "Supervised ML (Baseline)",
+      "metrics": {
+        "accuracy": 0.9755,
+        "precision": 0.061,
+        "recall": 0.9184,
+        "f1": 0.1144,
+        "roc_auc": 0.9721,
+        "pr_auc": 0.719,
+        "confusion_matrix": {
+          "tn": 55478,
+          "fp": 1386,
+          "fn": 8,
+          "tp": 90
+        },
+        "training_time_sec": 0.52,
+        "test_inference_ms": 9.06
+      }
+    },
+    "random_forest": {
+      "name": "Random Forest",
+      "category": "Supervised ML (Ensemble)",
+      "metrics": {
+        "accuracy": 0.9994,
+        "precision": 0.8421,
+        "recall": 0.8163,
+        "f1": 0.829,
+        "roc_auc": 0.9765,
+        "pr_auc": 0.8467,
+        "confusion_matrix": {
+          "tn": 56849,
+          "fp": 15,
+          "fn": 18,
+          "tp": 80
+        },
+        "training_time_sec": 14.36,
+        "test_inference_ms": 63.79
+      }
+    },
+    "xgboost": {
+      "name": "XGBoost",
+      "category": "Supervised ML (Gradient Boosting)",
+      "metrics": {
+        "accuracy": 0.9992,
+        "precision": 0.7477,
+        "recall": 0.8469,
+        "f1": 0.7943,
+        "roc_auc": 0.9806,
+        "pr_auc": 0.8673,
+        "confusion_matrix": {
+          "tn": 56836,
+          "fp": 28,
+          "fn": 15,
+          "tp": 83
+        },
+        "training_time_sec": 1.06,
+        "test_inference_ms": 22.0
+      }
+    },
+    "isolation_forest": {
+      "name": "Isolation Forest",
+      "category": "Unsupervised ML (Anomaly Detection)",
+      "metrics": {
+        "accuracy": 0.9965,
+        "precision": 0.2451,
+        "recall": 0.5102,
+        "f1": 0.3311,
+        "roc_auc": 0.9613,
+        "pr_auc": 0.2574,
+        "confusion_matrix": {
+          "tn": 56710,
+          "fp": 154,
+          "fn": 48,
+          "tp": 50
+        },
+        "training_time_sec": 2.52,
+        "test_inference_ms": 662.04
+      }
+    },
+    "autoencoder": {
+      "name": "PyTorch Deep Autoencoder",
+      "category": "Deep Learning (Reconstruction Anomaly Detection)",
+      "metrics": {
+        "accuracy": 0.9894,
+        "precision": 0.1231,
+        "recall": 0.8469,
+        "f1": 0.215,
+        "roc_auc": 0.9652,
+        "pr_auc": 0.3845,
+        "confusion_matrix": {
+          "tn": 56273,
+          "fp": 591,
+          "fn": 15,
+          "tp": 83
+        },
+        "training_time_sec": 1.82,
+        "test_inference_ms": 14.43
+      },
+      "epochs": 12,
+      "final_train_mse": 0.54523,
+      "loss_history": [
+        0.93247,
+        0.81053,
+        0.7492,
+        0.7027,
+        0.66988,
+        0.64188,
+        0.61733,
+        0.59985,
+        0.59079,
+        0.57577,
+        0.5578,
+        0.54523
+      ],
+      "reconstruction_threshold": 2.5127
+    }
+  },
+  "samples": {
+    "legitimate": {
+      "Time": 160760.0,
+      "V1": -0.674466,
+      "V2": 1.408105,
+      "V3": -1.110622,
+      "V4": -1.328366,
+      "V5": 1.388996,
+      "V6": -1.308439,
+      "V7": 1.885879,
+      "V8": -0.614233,
+      "V9": 0.311652,
+      "V10": 0.650757,
+      "V11": -0.857785,
+      "V12": -0.229961,
+      "V13": -0.199817,
+      "V14": 0.266371,
+      "V15": -0.046544,
+      "V16": -0.741398,
+      "V17": -0.605617,
+      "V18": -0.392568,
+      "V19": -0.162648,
+      "V20": 0.394322,
+      "V21": 0.080084,
+      "V22": 0.810034,
+      "V23": -0.224327,
+      "V24": 0.707899,
+      "V25": -0.135837,
+      "V26": 0.045102,
+      "V27": 0.533837,
+      "V28": 0.291319,
+      "Amount": 23.0
+    },
+    "fraud": {
+      "Time": 57007.0,
+      "V1": -1.271244,
+      "V2": 2.462675,
+      "V3": -2.851395,
+      "V4": 2.32448,
+      "V5": -1.372245,
+      "V6": -0.948196,
+      "V7": -3.065234,
+      "V8": 1.166927,
+      "V9": -2.268771,
+      "V10": -4.881143,
+      "V11": 2.255147,
+      "V12": -4.686387,
+      "V13": 0.652375,
+      "V14": -6.174288,
+      "V15": 0.59438,
+      "V16": -4.849692,
+      "V17": -6.536521,
+      "V18": -3.119094,
+      "V19": 1.715494,
+      "V20": 0.560478,
+      "V21": 0.652941,
+      "V22": 0.081931,
+      "V23": -0.221348,
+      "V24": -0.523582,
+      "V25": 0.224228,
+      "V26": 0.756335,
+      "V27": 0.6328,
+      "V28": 0.250187,
+      "Amount": 0.01
+    }
+  }
+}

@@ -13,6 +13,10 @@ import {
   ArrowRight,
   Maximize2,
   Clock,
+  Brain,
+  Sparkles,
+  GitBranch,
+  Bot,
 } from "lucide-react";
 
 import { checkHealth, loadSampleData, runAnalysis, updateGroupStatus } from "./services/api";
@@ -22,10 +26,15 @@ import GroupDetailPanel from "./components/GroupDetailPanel";
 import TransactionExplorer from "./components/TransactionExplorer";
 import CsvUploadModal from "./components/CsvUploadModal";
 import PayPalSandboxPortal from "./components/PayPalSandboxPortal";
+import MLLabPanel from "./components/MLLabPanel";
+import ExplainabilityPanel from "./components/ExplainabilityPanel";
+import FraudNetworkPanel from "./components/FraudNetworkPanel";
+import AIAssistant from "./components/AIAssistant";
 import "./App.css";
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState("hub"); // "hub", "groups", "transactions", "paypal"
+  const [activeTab, setActiveTab] = useState("hub"); // "hub", "groups", "transactions", "ml", "xai", "neo4j", "ai", "paypal"
+  const [datasetTick, setDatasetTick] = useState(0);
   const [backendOnline, setBackendOnline] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
@@ -54,6 +63,7 @@ export default function App() {
       setNodes(res.nodes);
       setEdges(res.edges);
       setGroups(res.groups);
+      setDatasetTick((t) => t + 1);
 
       if (res.groups.length > 0 && !selectedGroupId) {
         setSelectedGroupId(res.groups[0].group_id);
@@ -78,6 +88,7 @@ export default function App() {
       setNodes(res.nodes);
       setEdges(res.edges);
       setGroups(res.groups);
+      setDatasetTick((t) => t + 1);
       if (res.groups.length > 0) {
         setSelectedGroupId(res.groups[0].group_id);
       }
@@ -217,6 +228,34 @@ export default function App() {
           onClick={() => setActiveTab("transactions")}
         >
           <Search size={16} /> Transaction Explorer ({flatTransactions.length})
+        </button>
+
+        <button
+          className={`tab-btn ${activeTab === "ml" ? "active" : ""}`}
+          onClick={() => setActiveTab("ml")}
+        >
+          <Brain size={16} /> ML & Deep Learning Lab
+        </button>
+
+        <button
+          className={`tab-btn ${activeTab === "xai" ? "active" : ""}`}
+          onClick={() => setActiveTab("xai")}
+        >
+          <Sparkles size={16} /> Explainable AI Lab
+        </button>
+
+        <button
+          className={`tab-btn ${activeTab === "neo4j" ? "active" : ""}`}
+          onClick={() => setActiveTab("neo4j")}
+        >
+          <GitBranch size={16} /> Fraud Network Explorer
+        </button>
+
+        <button
+          className={`tab-btn ${activeTab === "ai" ? "active" : ""}`}
+          onClick={() => setActiveTab("ai")}
+        >
+          <Bot size={16} /> AI Investigation Assistant
         </button>
 
         <button
@@ -416,7 +455,19 @@ export default function App() {
               />
             )}
 
-            {/* TAB 4: PAYPAL SANDBOX */}
+            {/* TAB 4: ML & DEEP LEARNING LAB */}
+            {activeTab === "ml" && <MLLabPanel activeDatasetTick={datasetTick} />}
+
+            {/* TAB 5: EXPLAINABLE AI LAB (SHAP) */}
+            {activeTab === "xai" && <ExplainabilityPanel transactions={flatTransactions} />}
+
+            {/* TAB 6: FRAUD NETWORK EXPLORER (NEO4J + CYTOSCAPE) */}
+            {activeTab === "neo4j" && <FraudNetworkPanel activeDatasetTick={datasetTick} />}
+
+            {/* TAB 7: AI INVESTIGATION ASSISTANT */}
+            {activeTab === "ai" && <AIAssistant />}
+
+            {/* TAB 8: PAYPAL SANDBOX */}
             {activeTab === "paypal" && <PayPalSandboxPortal />}
           </>
         )}
