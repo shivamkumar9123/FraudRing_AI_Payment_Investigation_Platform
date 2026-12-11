@@ -39,6 +39,12 @@ from backend.services.explainability_service import (
 )
 from backend.services.neo4j_service import neo4j_service
 from backend.routes.ai_assistant import router as ai_assistant_router
+from backend.routes.auth import router as auth_router
+from backend.routes.admin import router as admin_router
+from backend.routes.rbac_dashboards import investigator_router, user_router
+from backend.auth.auth_service import bootstrap_admin_from_env
+from backend.auth.firebase_service import init_firebase_admin
+from backend.database.db import init_db
 from backend.services.transaction_data_service import (
     load_sample_dataset,
     get_active_transactions,
@@ -63,18 +69,36 @@ app = FastAPI(
 
 @app.on_event("startup")
 def warm_models_on_startup():
+    init_db()
+    init_firebase_admin()
+    bootstrap_admin_from_env()
     preload_all_models()
 
-# Enable CORS for frontend development
+
+# Enable explicit CORS origins so HTTP-only refresh cookies work in dev and production
+_default_cors = (
+    "http://127.0.0.1:5173,http://localhost:5173,"
+    "http://127.0.0.1:8000,http://localhost:8000"
+)
+_raw_cors = os.getenv("CORS_ORIGINS", _default_cors)
+_allowed_origins = [origin.strip() for origin in _raw_cors.split(",") if origin.strip()]
+_render_external_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
+if _render_external_url and _render_external_url not in _allowed_origins:
+    _allowed_origins.append(_render_external_url)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 app.include_router(ai_assistant_router)
+app.include_router(auth_router)
+app.include_router(admin_router)
+app.include_router(investigator_router)
+app.include_router(user_router)
 
 
 FRONTEND_DIST_DIR = Path(__file__).resolve().parents[1] / "frontend" / "dist"
@@ -458,8 +482,20 @@ if FRONTEND_DIST_DIR.exists():
 
     @app.get("/{full_path:path}")
     def serve_frontend_spa(full_path: str):
-        # Prevent intercepting API/docs routes if unmatched
-        if full_path.startswith(("api", "docs", "openapi.json", "health", "fraud", "graph", "dashboard", "paypal", "ml", "explainability", "ai")):
+        # Prevent intercepting backend API/docs routes while allowing SPA client routes like /dashboard
+        if full_path == "api" or full_path.startswith((
+            "api/",
+            "docs",
+            "openapi.json",
+            "health",
+            "fraud/",
+            "graph/",
+            "dashboard/summary",
+            "paypal/",
+            "ml/",
+            "explainability/",
+            "ai/",
+        )):
             raise HTTPException(status_code=404, detail="Not Found")
         target_file = FRONTEND_DIST_DIR / full_path
         if full_path and target_file.is_file():

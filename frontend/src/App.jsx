@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { Navigate, Route, Routes } from "react-router-dom";
 import {
   ShieldAlert,
   Network,
@@ -30,9 +31,19 @@ import MLLabPanel from "./components/MLLabPanel";
 import ExplainabilityPanel from "./components/ExplainabilityPanel";
 import FraudNetworkPanel from "./components/FraudNetworkPanel";
 import AIAssistant from "./components/AIAssistant";
+import UserProfileMenu from "./components/UserProfileMenu";
+import ProtectedRoute from "./components/auth/ProtectedRoute";
+import RoleProtectedRoute from "./components/auth/RoleProtectedRoute";
+import { getHomeRouteForRole, useAuth } from "./context/AuthContext";
+import LoginPage from "./pages/LoginPage";
+import RegisterPage from "./pages/RegisterPage";
+import ForgotPasswordPage from "./pages/ForgotPasswordPage";
+import AccessDeniedPage from "./pages/AccessDeniedPage";
+import UserDashboard from "./pages/UserDashboard";
+import AdminDashboard from "./pages/AdminDashboard";
 import "./App.css";
 
-export default function App() {
+function FraudRingWorkspace() {
   const [activeTab, setActiveTab] = useState("hub"); // "hub", "groups", "transactions", "ml", "xai", "neo4j", "ai", "paypal"
   const [datasetTick, setDatasetTick] = useState(0);
   const [backendOnline, setBackendOnline] = useState(false);
@@ -158,6 +169,8 @@ export default function App() {
           <button onClick={fetchData} disabled={loading} className="btn-primary">
             <RefreshCw size={14} className={loading ? "spin" : ""} /> Run Analysis
           </button>
+
+          <UserProfileMenu />
         </div>
       </header>
 
@@ -484,5 +497,64 @@ export default function App() {
         }}
       />
     </div>
+  );
+}
+
+function RoleHomeRedirect() {
+  const { isAuthenticated, user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-loading-card">
+          <div className="auth-spinner" />
+          <p>Loading FraudRing AI...</p>
+        </div>
+      </div>
+    );
+  }
+  if (!isAuthenticated || !user) {
+    return <Navigate to="/login" replace />;
+  }
+  return <Navigate to={getHomeRouteForRole(user.role)} replace />;
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/register" element={<RegisterPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/access-denied" element={<AccessDeniedPage />} />
+
+      <Route
+        path="/dashboard"
+        element={
+          <ProtectedRoute>
+            <UserDashboard />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/investigator"
+        element={
+          <RoleProtectedRoute allowedRoles={["INVESTIGATOR", "ADMIN"]}>
+            <FraudRingWorkspace />
+          </RoleProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/admin"
+        element={
+          <RoleProtectedRoute allowedRoles={["ADMIN"]}>
+            <AdminDashboard FraudWorkspaceComponent={FraudRingWorkspace} />
+          </RoleProtectedRoute>
+        }
+      />
+
+      <Route path="/" element={<RoleHomeRedirect />} />
+      <Route path="*" element={<RoleHomeRedirect />} />
+    </Routes>
   );
 }

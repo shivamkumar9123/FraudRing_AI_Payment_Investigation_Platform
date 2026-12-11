@@ -11,10 +11,12 @@
   },
   "dependencies": {
     "cytoscape": "^3.35.1",
+    "firebase": "^13.5.0",
     "lucide-react": "^1.61.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
+    "react-router-dom": "^7.18.7",
     "vis-network": "^10.1.4"
   },
   "devDependencies": {

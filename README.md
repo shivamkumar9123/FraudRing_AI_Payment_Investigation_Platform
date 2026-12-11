@@ -168,6 +168,32 @@ Open `http://localhost:5173` in your browser.
 | `DELETE` | `/ai/conversations/{id}` | Delete a stored conversation |
 | `POST` | `/ai/investigation-report` | Generate structured JSON/Markdown report across ML, SHAP, and Neo4j |
 | `GET` | `/ai/investigation-report/{id}/pdf` | Download formal investigation report as PDF |
+| `POST` | `/api/auth/register` | Register a new `USER` account (Argon2id hashed, blocks `role` escalation) |
+| `POST` | `/api/auth/login` | Authenticate with email/password (`JWT` access + HTTP-only refresh cookie) |
+| `POST` | `/api/auth/firebase-session` | Verify Firebase ID Token & sync user/role in Cloud Firestore |
+| `POST` | `/api/auth/refresh` | Rotate HTTP-only refresh token with reuse detection |
+| `POST` | `/api/auth/logout` | Blacklist access token JTI & revoke refresh cookie |
+| `GET` | `/api/auth/me` | Return authenticated user profile & role |
+| `GET` | `/api/user/dashboard` | Scoped personal dashboard (`USER`, `INVESTIGATOR`, `ADMIN`) |
+| `GET` | `/api/investigator/overview` | Protected investigation summary (`INVESTIGATOR`, `ADMIN`) |
+| `GET` | `/api/admin/users` | Admin user directory & role management (`ADMIN` only) |
+| `PATCH`| `/api/admin/users/{id}/role` | Update user RBAC role (`ADMIN` only) |
+| `PATCH`| `/api/admin/users/{id}/status` | Enable or suspend a user account (`ADMIN` only) |
+| `DELETE`| `/api/admin/users/{id}` | Remove a user account (`ADMIN` only) |
+| `GET` | `/api/admin/analytics` | System user metrics & security audit logs (`ADMIN` only) |
+
+---
+
+## 6.7 Authentication, RBAC & Firebase Integration
+
+FraudRing AI supports **Role-Based Access Control (`ADMIN`, `INVESTIGATOR`, `USER`)** enforced server-side in FastAPI and guarded client-side via React Router (`/login`, `/register`, `/forgot-password`, `/dashboard`, `/investigator`, `/admin`, `/access-denied`):
+
+- **Default Local Mode (Argon2 + JWT + SQLite):** Works immediately with zero external setup; refresh tokens rotate via HTTP-only cookies and audit logs persist in `fraudring.db`.
+- **Firebase Auth + Cloud Firestore Mode (Recommended for Render):** Set `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_APP_ID`, `FIREBASE_PROJECT_ID`, and `GOOGLE_APPLICATION_CREDENTIALS` (or `FIREBASE_SERVICE_ACCOUNT_JSON`) in `.env` / Render Environment Variables to enable Email/Password, Google Sign-In, password reset emails, Custom Claims RBAC, and permanent Firestore persistence (`firestore.rules`).
+- **Initial Admin Provisioning (Zero Hardcoded Passwords):** Set `ADMIN_BOOTSTRAP_EMAIL` (and optional `ADMIN_BOOTSTRAP_PASSWORD` for local auth) in environment variables, or run:
+  ```bash
+  python -m backend.auth.cli create-admin --email admin@example.com --name "Lead Admin"
+  ```
 
 ---
 
@@ -228,6 +254,7 @@ pytest tests -v
 - `tests/test_persistence.py`: SQLite investigation status transitions and notes persistence across restarts.
 - `tests/test_api_graph.py`: Complete API integration flow for graph and dashboard routes.
 - `tests/test_fraud_service.py`: Logistic regression ML feature validation and predictions.
+- `tests/test_auth_and_rbac.py`: Registration, duplicate/escalation protection, Argon2 + JWT lifecycle, refresh rotation, logout blacklisting, RBAC role enforcement (`ADMIN`/`INVESTIGATOR`/`USER`), rate limiting, and Firebase ID token sync.
 
 ### Frontend Production Build:
 ```bash

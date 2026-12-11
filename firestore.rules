@@ -1,0 +1,213 @@
+rules_version = '2';
+
+// ============================================================================
+// Assumed Data Model (FraudRing AI - Project: fraud-ai-62f03)
+// ============================================================================
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Managed by FastAPI backend (Firebase Admin SDK) for creation, role/status
+// administration, and deletion. Client updates are restricted strictly to
+// active owners editing their own display name (`full_name` + `updated_at`).
+// Fields:
+//   - id: string (required, immutable, equals uid)
+//   - full_name: string (required, length 2..100)
+//   - email: string (required, immutable)
+//   - role: string (required, immutable from client: 'ADMIN' | 'INVESTIGATOR' | 'USER')
+//   - is_verified: bool (required, immutable from client)
+//   - is_active: bool (required, immutable from client)
+//   - provider: string (optional, immutable from client)
+//   - created_at: string | timestamp (required, immutable)
+//   - updated_at: string | timestamp (required)
+//   - last_login: string | timestamp | null (optional, immutable from client)
+//
+// Collection: investigations
+// Document ID: {groupId} (Fraud ring / graph component group ID)
+// Fields:
+//   - group_id: string (optional/backend-populated, immutable on update, equals groupId, length 1..128)
+//   - status: string (required, enum: 'NEW' | 'UNDER_REVIEW' | 'ESCALATED' | 'RESOLVED')
+//   - notes: string | null (optional, max length 5000)
+//   - assigned_to: string | null (optional, max length 120)
+//   - updated_at: string | timestamp (optional on minimal client write, length 20..64 if string)
+//
+// Collection: auth_audit_logs
+// Document ID: {logId} (Auto-generated)
+// Written exclusively by FastAPI backend via Firebase Admin SDK.
+// Fields:
+//   - user_id: string | null (optional)
+//   - email: string | null (optional)
+//   - event_type: string (required)
+//   - detail: string (optional, max length 300)
+//   - ip_address: string (optional, max length 64)
+//   - created_at: string | timestamp (required)
+//
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ========================================================================
+    // Helper Functions
+    // ========================================================================
+
+    // Check if the user is authenticated via Firebase Auth
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the document path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the authenticated user holds the ADMIN custom claim
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.role == 'ADMIN';
+    }
+
+    // Check if the authenticated user holds ADMIN or INVESTIGATOR custom claim
+    function isInvestigatorOrAdmin() {
+      return isAuthenticated() &&
+        request.auth.token.role in ['ADMIN', 'INVESTIGATOR'];
+    }
+
+    // Verify UID field hasn't been tampered with on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure UID field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that immutable fields have not changed
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string length bounds
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string &&
+        request.resource.data[field].size() >= minLen &&
+        request.resource.data[field].size() <= maxLen;
+    }
+
+    // Validate optional nullable string with max length
+    function isValidOptionalNullableString(field, maxLen) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] == null ||
+        (request.resource.data[field] is string &&
+         request.resource.data[field].size() <= maxLen);
+    }
+
+    // Validate ISO 8601 date string format with bounded length
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() >= 20 &&
+        dateStr.size() <= 64 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$");
+    }
+
+    // Validate updated_at as either a server timestamp or bounded ISO 8601 string
+    function isValidUpdatedAt(value) {
+      return (value is timestamp && value == request.time) ||
+        isValidDateString(value);
+    }
+
+    // ========================================================================
+    // Domain Validators
+    // ========================================================================
+
+    // Validate client-initiated profile update on users/{uid}.
+    // Ensures only full_name and updated_at can change, no extraneous fields
+    // exist, full_name is 2..100 chars, and privileged/identity fields remain untouched.
+    function isValidUserProfileUpdate() {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'id', 'full_name', 'email', 'role', 'is_verified',
+          'is_active', 'provider', 'created_at', 'updated_at', 'last_login'
+        ]) &&
+        hasRequiredFields(['full_name', 'updated_at']) &&
+        areImmutableFieldsUnchanged([
+          'id', 'email', 'role', 'is_active', 'is_verified',
+          'provider', 'created_at', 'last_login'
+        ]) &&
+        data.diff(resource.data).affectedKeys().hasOnly(['full_name', 'updated_at']) &&
+        validStringLength('full_name', 2, 100) &&
+        isValidUpdatedAt(data.updated_at);
+    }
+
+    // Validate investigations/{groupId} schema, bounds, and status enum
+    function isValidInvestigation(groupId) {
+      let data = request.resource.data;
+      let validStatuses = ['NEW', 'UNDER_REVIEW', 'ESCALATED', 'RESOLVED'];
+      return hasOnlyAllowedFields([
+          'group_id', 'status', 'notes', 'assigned_to', 'updated_at'
+        ]) &&
+        hasRequiredFields(['status']) &&
+        (!('group_id' in data) ||
+          (validStringLength('group_id', 1, 128) && data.group_id == groupId)) &&
+        data.status is string &&
+        data.status in validStatuses &&
+        isValidOptionalNullableString('notes', 5000) &&
+        isValidOptionalNullableString('assigned_to', 120) &&
+        (!('updated_at' in data) || isValidUpdatedAt(data.updated_at));
+    }
+
+    // ========================================================================
+    // Collection Rules
+    // ========================================================================
+
+    // 1. User Profiles (`users/{uid}`)
+    // - Read: owner or ADMIN
+    // - Create/Delete: denied from client (managed strictly by FastAPI Admin SDK)
+    // - Update: active owner only, restricted strictly to full_name + updated_at
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create, delete: if false;
+      allow update: if isOwner(uid) &&
+        resource.data.is_active == true &&
+        isValidUserProfileUpdate();
+    }
+
+    // 2. Fraud Ring Investigations (`investigations/{groupId}`)
+    // - Read/Write: ADMIN or INVESTIGATOR only
+    // - Create/Update: validates allowed fields, status enum, and immutable group_id
+    match /investigations/{groupId} {
+      allow read: if isInvestigatorOrAdmin();
+      allow create: if isInvestigatorOrAdmin() &&
+        isValidInvestigation(groupId);
+      allow update: if isInvestigatorOrAdmin() &&
+        isValidInvestigation(groupId) &&
+        (!('group_id' in resource.data) ||
+          request.resource.data.group_id == resource.data.group_id);
+      allow delete: if isInvestigatorOrAdmin();
+    }
+
+    // 3. Authentication Audit Logs (`auth_audit_logs/{logId}`)
+    // - Read: ADMIN only
+    // - Write: denied from client (written exclusively by FastAPI Admin SDK)
+    match /auth_audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // 4. Default Catch-All Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

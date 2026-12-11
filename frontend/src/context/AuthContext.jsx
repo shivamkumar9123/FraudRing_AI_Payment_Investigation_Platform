@@ -1,0 +1,200 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  clearAuthStorage,
+  fetchMe,
+  getAuthProviders,
+  getAuthToken,
+  loginUser,
+  logoutUser,
+  refreshSession,
+  registerSessionExpiredHandler,
+  registerUser,
+  exchangeFirebaseSession,
+} from "../services/authApi";
+import {
+  firebaseRegisterEmail,
+  firebaseSendResetEmail,
+  firebaseSignInEmail,
+  firebaseSignInGoogle,
+  firebaseSignOut,
+  initFirebaseClient,
+  isFirebaseConfigured,
+} from "../services/firebaseClient";
+
+const AuthContext = createContext(null);
+
+export function getHomeRouteForRole(role) {
+  if (role === "ADMIN") return "/admin";
+  if (role === "INVESTIGATOR") return "/investigator";
+  return "/dashboard";
+}
+
+export function AuthProvider({ children }) {
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [providers, setProviders] = useState({
+    password_auth: true,
+    google_oauth_enabled: false,
+  });
+
+  const handleSessionExpired = useCallback(() => {
+    clearAuthStorage();
+    setUser(null);
+    setSessionExpired(true);
+  }, []);
+
+  useEffect(() => {
+    registerSessionExpiredHandler(handleSessionExpired);
+    return () => registerSessionExpiredHandler(null);
+  }, [handleSessionExpired]);
+
+  useEffect(() => {
+    let active = true;
+
+    async function bootstrapSession() {
+      try {
+        const providerCfg = await getAuthProviders();
+        if (providerCfg?.firebase_config) {
+          initFirebaseClient(providerCfg.firebase_config);
+        }
+        if (active) setProviders(providerCfg);
+
+        const existingToken = getAuthToken();
+        if (existingToken) {
+          try {
+            const me = await fetchMe();
+            if (active) setUser(me);
+            return;
+          } catch {
+            // Fall through to cookie-based silent refresh
+          }
+        }
+
+        try {
+          const refreshed = await refreshSession();
+          if (active && refreshed?.user) {
+            setUser(refreshed.user);
+          }
+        } catch {
+          if (active) setUser(null);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    bootstrapSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const login = useCallback(async ({ email, password, remember_me }) => {
+    setSessionExpired(false);
+    if (isFirebaseConfigured()) {
+      const { idToken } = await firebaseSignInEmail(email, password, remember_me);
+      const data = await exchangeFirebaseSession(idToken, null, remember_me);
+      setUser(data.user);
+      return data.user;
+    }
+    const data = await loginUser({ email, password, remember_me });
+    setUser(data.user);
+    return data.user;
+  }, []);
+
+  const loginWithGoogle = useCallback(async (remember_me = true) => {
+    setSessionExpired(false);
+    const { user: fbUser, idToken } = await firebaseSignInGoogle(remember_me);
+    const data = await exchangeFirebaseSession(idToken, fbUser.displayName || null, remember_me);
+    setUser(data.user);
+    return data.user;
+  }, []);
+
+  const register = useCallback(async (payload) => {
+    if (isFirebaseConfigured()) {
+      const { idToken } = await firebaseRegisterEmail(
+        payload.full_name,
+        payload.email,
+        payload.password
+      );
+      const data = await exchangeFirebaseSession(idToken, payload.full_name, false);
+      await firebaseSignOut();
+      return data.user;
+    }
+    return registerUser(payload);
+  }, []);
+
+  const sendPasswordReset = useCallback(async (email) => {
+    if (isFirebaseConfigured()) {
+      await firebaseSendResetEmail(email);
+      return {
+        firebase_handled: true,
+        message: `Password reset email sent to ${email}. Check your inbox and spam folder.`,
+      };
+    }
+    return null;
+  }, []);
+
+  const logout = useCallback(async () => {
+    try {
+      await logoutUser();
+    } finally {
+      await firebaseSignOut().catch(() => {});
+      setUser(null);
+      setSessionExpired(false);
+    }
+  }, []);
+
+  const refreshUserProfile = useCallback(async () => {
+    const me = await fetchMe();
+    setUser(me);
+    return me;
+  }, []);
+
+  const dismissSessionExpired = useCallback(() => {
+    setSessionExpired(false);
+  }, []);
+
+  const value = useMemo(
+    () => ({
+      user,
+      loading,
+      isAuthenticated: Boolean(user),
+      sessionExpired,
+      providers,
+      login,
+      loginWithGoogle,
+      register,
+      sendPasswordReset,
+      logout,
+      refreshUserProfile,
+      dismissSessionExpired,
+      getHomeRouteForRole,
+      firebaseConfigured: isFirebaseConfigured(),
+    }),
+    [
+      user,
+      loading,
+      sessionExpired,
+      providers,
+      login,
+      loginWithGoogle,
+      register,
+      sendPasswordReset,
+      logout,
+      refreshUserProfile,
+      dismissSessionExpired,
+    ]
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error("useAuth must be used inside an AuthProvider");
+  }
+  return ctx;
+}
