@@ -47,6 +47,7 @@ function FraudRingWorkspace() {
   const [activeTab, setActiveTab] = useState("hub"); // "hub", "groups", "transactions", "ml", "xai", "neo4j", "ai", "paypal"
   const [datasetTick, setDatasetTick] = useState(0);
   const [backendOnline, setBackendOnline] = useState(false);
+  const [dbStore, setDbStore] = useState("sqlite");
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
 
@@ -66,8 +67,11 @@ function FraudRingWorkspace() {
     try {
       setLoading(true);
       setErrorMessage("");
-      await checkHealth();
+      const healthInfo = await checkHealth();
       setBackendOnline(true);
+      if (healthInfo?.database?.active_store) {
+        setDbStore(healthInfo.database.active_store);
+      }
 
       const res = await runAnalysis();
       setSummary(res.summary);
@@ -155,7 +159,11 @@ function FraudRingWorkspace() {
         <div className="header-actions">
           <div className="backend-status-badge">
             <span className={`status-dot ${backendOnline ? "status-dot-online" : "status-dot-offline"}`} />
-            <span>{backendOnline ? "API Online (Port 8000)" : "API Disconnected"}</span>
+            <span>
+              {backendOnline
+                ? `API + ${dbStore === "firestore" ? "Firestore" : "SQLite"} Connected`
+                : "API Disconnected"}
+            </span>
           </div>
 
           <button onClick={handleLoadSample} disabled={loading} className="btn-secondary">

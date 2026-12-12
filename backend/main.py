@@ -43,8 +43,8 @@ from backend.routes.auth import router as auth_router
 from backend.routes.admin import router as admin_router
 from backend.routes.rbac_dashboards import investigator_router, user_router
 from backend.auth.auth_service import bootstrap_admin_from_env
-from backend.auth.firebase_service import init_firebase_admin
-from backend.database.db import init_db
+from backend.auth.firebase_service import get_firebase_status, init_firebase_admin
+from backend.database.db import get_connection, init_db
 from backend.services.transaction_data_service import (
     load_sample_dataset,
     get_active_transactions,
@@ -119,6 +119,29 @@ def root():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/api/system/health")
+def system_health():
+    sqlite_ok = False
+    try:
+        with get_connection() as conn:
+            conn.execute("SELECT 1").fetchone()
+            sqlite_ok = True
+    except Exception:
+        sqlite_ok = False
+
+    fb_status = get_firebase_status()
+    active_store = "firestore" if fb_status["firestore_active"] else "sqlite"
+    return {
+        "status": "ok" if sqlite_ok else "degraded",
+        "database": {
+            "active_store": active_store,
+            "sqlite_connected": sqlite_ok,
+            "firestore_connected": fb_status["firestore_active"],
+            "firebase_project_id": fb_status["project_id"],
+        },
+    }
 
 
 @app.get("/fraud/features")

@@ -1,37 +1,43 @@
+import { authorizedFetch } from "./authApi";
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
 
+async function apiFetch(path, options = {}) {
+  return authorizedFetch(path, options);
+}
+
 export async function checkHealth() {
-  const res = await fetch(`${API_BASE}/health`);
+  const res = await apiFetch("/api/system/health");
   if (!res.ok) throw new Error("Health check failed");
   return res.json();
 }
 
 export async function loadSampleData() {
-  const res = await fetch(`${API_BASE}/graph/load-sample`, { method: "POST" });
+  const res = await apiFetch("/graph/load-sample", { method: "POST" });
   if (!res.ok) throw new Error("Failed to load sample dataset");
   return res.json();
 }
 
 export async function runAnalysis() {
-  const res = await fetch(`${API_BASE}/graph/analyze`, { method: "POST" });
+  const res = await apiFetch("/graph/analyze", { method: "POST" });
   if (!res.ok) throw new Error("Failed to run graph analysis");
   return res.json();
 }
 
 export async function getDashboardSummary() {
-  const res = await fetch(`${API_BASE}/dashboard/summary`);
+  const res = await apiFetch("/dashboard/summary");
   if (!res.ok) throw new Error("Failed to fetch dashboard summary");
   return res.json();
 }
 
 export async function getGroupDetails(groupId) {
-  const res = await fetch(`${API_BASE}/graph/groups/${encodeURIComponent(groupId)}`);
+  const res = await apiFetch(`/graph/groups/${encodeURIComponent(groupId)}`);
   if (!res.ok) throw new Error(`Failed to fetch details for group ${groupId}`);
   return res.json();
 }
 
 export async function updateGroupStatus(groupId, { status, notes, assigned_to }) {
-  const res = await fetch(`${API_BASE}/graph/groups/${encodeURIComponent(groupId)}/status`, {
+  const res = await apiFetch(`/graph/groups/${encodeURIComponent(groupId)}/status`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status, notes, assigned_to }),
@@ -43,7 +49,7 @@ export async function updateGroupStatus(groupId, { status, notes, assigned_to })
 export async function uploadCsvFile(file) {
   const formData = new FormData();
   formData.append("file", file);
-  const res = await fetch(`${API_BASE}/graph/upload-csv`, {
+  const res = await apiFetch("/graph/upload-csv", {
     method: "POST",
     body: formData,
   });
@@ -55,19 +61,19 @@ export async function uploadCsvFile(file) {
 }
 
 export async function getTransactionDetails(transactionId) {
-  const res = await fetch(`${API_BASE}/graph/transactions/${encodeURIComponent(transactionId)}`);
+  const res = await apiFetch(`/graph/transactions/${encodeURIComponent(transactionId)}`);
   if (!res.ok) throw new Error("Failed to fetch transaction details");
   return res.json();
 }
 
 export async function getPayPalStatus() {
-  const res = await fetch(`${API_BASE}/paypal/status`);
+  const res = await apiFetch("/paypal/status");
   if (!res.ok) throw new Error("Failed to fetch PayPal status");
   return res.json();
 }
 
 export async function createPayPalOrder(amount, currency = "USD") {
-  const res = await fetch(`${API_BASE}/paypal/create-order`, {
+  const res = await apiFetch("/paypal/create-order", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ amount: Number(amount), currency }),
@@ -80,7 +86,7 @@ export async function createPayPalOrder(amount, currency = "USD") {
 }
 
 export async function capturePayPalOrder(orderId) {
-  const res = await fetch(`${API_BASE}/paypal/capture-order`, {
+  const res = await apiFetch("/paypal/capture-order", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ order_id: orderId }),
@@ -93,13 +99,13 @@ export async function capturePayPalOrder(orderId) {
 }
 
 export async function getMLCatalog() {
-  const res = await fetch(`${API_BASE}/ml/catalog`);
+  const res = await apiFetch("/ml/catalog");
   if (!res.ok) throw new Error("Failed to fetch ML & Deep Learning catalog");
   return res.json();
 }
 
 export async function compareTransactionModels(transactionPayload) {
-  const res = await fetch(`${API_BASE}/ml/compare-transaction`, {
+  const res = await apiFetch("/ml/compare-transaction", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(transactionPayload),
@@ -112,7 +118,7 @@ export async function compareTransactionModels(transactionPayload) {
 }
 
 export async function runGraphMLAnalytics(params = {}) {
-  const res = await fetch(`${API_BASE}/ml/graph-analytics/run`, {
+  const res = await apiFetch("/ml/graph-analytics/run", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
@@ -126,7 +132,7 @@ export async function runGraphMLAnalytics(params = {}) {
 
 // SHAP Explainability APIs
 export async function getExplainabilitySummary(modelName = "xgboost") {
-  const res = await fetch(`${API_BASE}/explainability/summary/${encodeURIComponent(modelName)}`);
+  const res = await apiFetch(`/explainability/summary/${encodeURIComponent(modelName)}`);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || "Failed to load SHAP summary");
@@ -135,7 +141,7 @@ export async function getExplainabilitySummary(modelName = "xgboost") {
 }
 
 export async function explainPredictTransaction(modelName, transaction) {
-  const res = await fetch(`${API_BASE}/explainability/predict`, {
+  const res = await apiFetch("/explainability/predict", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ model_name: modelName, transaction }),
@@ -148,7 +154,7 @@ export async function explainPredictTransaction(modelName, transaction) {
 }
 
 export async function explainTransactionById(transactionId, modelName = "xgboost") {
-  const res = await fetch(`${API_BASE}/explainability/transaction/${encodeURIComponent(transactionId)}`, {
+  const res = await apiFetch(`/explainability/transaction/${encodeURIComponent(transactionId)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ model_name: modelName }),
@@ -162,62 +168,62 @@ export async function explainTransactionById(transactionId, modelName = "xgboost
 
 // Neo4j Fraud Network APIs
 export async function getGraphOverview() {
-  const res = await fetch(`${API_BASE}/graph/overview`);
+  const res = await apiFetch("/graph/overview");
   if (!res.ok) throw new Error("Failed to fetch graph overview");
   return res.json();
 }
 
 export async function getGraphAccountDetails(accountId) {
-  const res = await fetch(`${API_BASE}/graph/accounts/${encodeURIComponent(accountId)}`);
+  const res = await apiFetch(`/graph/accounts/${encodeURIComponent(accountId)}`);
   if (!res.ok) throw new Error(`Failed to fetch account details for ${accountId}`);
   return res.json();
 }
 
 export async function getGraphFraudRings() {
-  const res = await fetch(`${API_BASE}/graph/fraud-rings`);
+  const res = await apiFetch("/graph/fraud-rings");
   if (!res.ok) throw new Error("Failed to fetch fraud ring discoveries");
   return res.json();
 }
 
 export async function getGraphSuspiciousTransactions() {
-  const res = await fetch(`${API_BASE}/graph/suspicious-transactions`);
+  const res = await apiFetch("/graph/suspicious-transactions");
   if (!res.ok) throw new Error("Failed to fetch suspicious transactions");
   return res.json();
 }
 
 export async function syncGraphToNeo4j() {
-  const res = await fetch(`${API_BASE}/graph/sync`, { method: "POST" });
+  const res = await apiFetch("/graph/sync", { method: "POST" });
   if (!res.ok) throw new Error("Failed to sync graph");
   return res.json();
 }
 
 // AI Investigation Assistant APIs
 export async function getAIHealth() {
-  const res = await fetch(`${API_BASE}/ai/health`);
+  const res = await apiFetch("/ai/health");
   if (!res.ok) throw new Error("Failed to fetch AI assistant status");
   return res.json();
 }
 
 export async function getAISuggestions() {
-  const res = await fetch(`${API_BASE}/ai/suggestions`);
+  const res = await apiFetch("/ai/suggestions");
   if (!res.ok) throw new Error("Failed to fetch suggested questions");
   return res.json();
 }
 
 export async function listAIConversations() {
-  const res = await fetch(`${API_BASE}/ai/conversations`);
+  const res = await apiFetch("/ai/conversations");
   if (!res.ok) throw new Error("Failed to list conversations");
   return res.json();
 }
 
 export async function getAIConversation(conversationId) {
-  const res = await fetch(`${API_BASE}/ai/conversations/${encodeURIComponent(conversationId)}`);
+  const res = await apiFetch(`/ai/conversations/${encodeURIComponent(conversationId)}`);
   if (!res.ok) throw new Error("Failed to load conversation");
   return res.json();
 }
 
 export async function deleteAIConversation(conversationId) {
-  const res = await fetch(`${API_BASE}/ai/conversations/${encodeURIComponent(conversationId)}`, {
+  const res = await apiFetch(`/ai/conversations/${encodeURIComponent(conversationId)}`, {
     method: "DELETE",
   });
   if (!res.ok) throw new Error("Failed to delete conversation");
@@ -225,7 +231,7 @@ export async function deleteAIConversation(conversationId) {
 }
 
 export async function generateInvestigationReport(targetId = null, scope = "full") {
-  const res = await fetch(`${API_BASE}/ai/investigation-report`, {
+  const res = await apiFetch("/ai/investigation-report", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ target_id: targetId, scope }),
@@ -242,7 +248,7 @@ export function getInvestigationReportPdfUrl(reportId) {
 }
 
 export async function streamAIChat({ message, conversationId, onMeta, onToken, onDone }) {
-  const res = await fetch(`${API_BASE}/ai/chat`, {
+  const res = await apiFetch("/ai/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
