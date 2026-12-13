@@ -22,6 +22,10 @@ export default function RoleProtectedRoute({ allowedRoles = [], children }) {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
+  if (user && !user.is_verified) {
+    return <Navigate to="/verification-pending" state={{ email: user.email }} replace />;
+  }
+
   if (allowedRoles.length > 0 && !allowedRoles.includes(user?.role)) {
     return <AccessDeniedPage requiredRoles={allowedRoles} />;
   }

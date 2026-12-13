@@ -5,6 +5,7 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  onAuthStateChanged,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
@@ -96,6 +97,22 @@ export async function firebaseSignOut() {
 export async function getFreshFirebaseToken() {
   if (!auth || !auth.currentUser) return null;
   return auth.currentUser.getIdToken();
+}
+
+export function waitForFirebaseAuthReady(timeoutMs = 3000) {
+  if (!auth) return Promise.resolve(null);
+  if (auth.currentUser) return Promise.resolve(auth.currentUser);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      unsub();
+      resolve(auth.currentUser || null);
+    }, timeoutMs);
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      clearTimeout(timer);
+      unsub();
+      resolve(fbUser || null);
+    });
+  });
 }
 
 export { app, auth, db, googleProvider };

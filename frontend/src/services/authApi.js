@@ -183,6 +183,89 @@ export async function registerUser({ full_name, email, password, confirm_passwor
   return data;
 }
 
+export async function verifyEmailToken(token) {
+  const res = await fetch(`${API_BASE}/api/auth/verify-email`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(data, "Invalid verification token."));
+  }
+  return data;
+}
+
+export async function resendVerificationEmail(email) {
+  const res = await fetch(`${API_BASE}/api/auth/resend-verification`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(data, "Unable to resend verification email."));
+  }
+  return data;
+}
+
+export async function verifyEmailOtp({ email, otp_code }) {
+  const res = await fetch(`${API_BASE}/api/auth/verify-otp`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, otp_code }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(data, "Invalid or expired OTP code."));
+  }
+  return data;
+}
+
+export async function requestLoginOtp({ email, remember_me }) {
+  const res = await fetch(`${API_BASE}/api/auth/otp/request-login`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, remember_me: Boolean(remember_me) }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(data, "Unable to send login OTP."));
+  }
+  return data;
+}
+
+export async function verifyLoginOtp({ challenge_token, otp_code, remember_me = false }) {
+  const res = await fetch(`${API_BASE}/api/auth/otp/verify-login`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ challenge_token, otp_code }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(data, "Invalid or expired OTP code."));
+  }
+  setAuthToken(data.access_token, remember_me);
+  return data;
+}
+
+export async function toggleOtp2FA({ enabled, current_password }) {
+  const res = await authorizedFetch("/api/auth/otp/toggle-2fa", {
+    method: "POST",
+    body: JSON.stringify({ enabled: Boolean(enabled), current_password }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(data, "Unable to update two-factor OTP setting."));
+  }
+  return data;
+}
+
 export async function loginUser({ email, password, remember_me }) {
   const res = await fetch(`${API_BASE}/api/auth/login`, {
     method: "POST",
@@ -194,7 +277,9 @@ export async function loginUser({ email, password, remember_me }) {
   if (!res.ok) {
     throw new Error(extractErrorMessage(data, "Invalid email or password"));
   }
-  setAuthToken(data.access_token, remember_me);
+  if (!data?.otp_required && data?.access_token) {
+    setAuthToken(data.access_token, remember_me);
+  }
   return data;
 }
 

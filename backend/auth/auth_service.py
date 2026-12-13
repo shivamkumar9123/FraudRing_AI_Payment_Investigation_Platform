@@ -2,6 +2,7 @@
 Database-backed Authentication, Session Rotation, Password Reset & RBAC Admin Service.
 """
 from datetime import datetime, timedelta, timezone
+import hmac
 import os
 import secrets
 import uuid
@@ -9,11 +10,23 @@ from typing import Any, Dict, List, Optional
 
 import jwt
 
+from backend.auth.email_service import (
+    EmailDeliveryError,
+    send_otp_email,
+    send_password_reset_email,
+    send_verification_email,
+)
 from backend.auth.security import (
+    EMAIL_VERIFICATION_EXPIRE_HOURS,
+    OTP_EXPIRE_MINUTES,
+    OTP_MAX_ATTEMPTS,
     PASSWORD_RESET_EXPIRE_MINUTES,
     create_access_token,
+    create_otp_challenge_token,
     create_refresh_token,
     decode_token,
+    generate_otp_code,
+    hash_otp,
     hash_password,
     hash_token,
     verify_password,
@@ -29,6 +42,7 @@ class AuthError(Exception):
 
 
 def _row_to_public_user(row: Any) -> Dict[str, Any]:
+    keys = row.keys() if hasattr(row, "keys") else []
     return {
         "id": row["id"],
         "full_name": row["full_name"],
@@ -36,6 +50,7 @@ def _row_to_public_user(row: Any) -> Dict[str, Any]:
         "role": row["role"],
         "is_verified": bool(row["is_verified"]),
         "is_active": bool(row["is_active"]),
+        "otp_enabled": bool(row["otp_enabled"]) if "otp_enabled" in keys else False,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "last_login": row["last_login"],
@@ -61,51 +76,94 @@ def log_auth_event(
         conn.commit()
 
 
-def register_user(full_name: str, email: str, password: str, ip_address: str = "") -> Dict[str, Any]:
-    """Create a new USER account in SQLite. Never permits self-assigned ADMIN/INVESTIGATOR roles."""
-    clean_email = email.strip().lower()
-    now = datetime.now(timezone.utc).isoformat()
-    user_id = f"usr_{uuid.uuid4().hex[:12]}"
-    pw_hash = hash_password(password)
+def _create_otp_record(user_id: str, purpose: str) -> Dict[str, Any]:
+    """Invalidate prior unused OTPs for (user_id, purpose) and store a fresh hashed 6-digit OTP."""
+    now_dt = datetime.now(timezone.utc)
+    exp_dt = now_dt + timedelta(minutes=OTP_EXPIRE_MINUTES)
+    raw_otp = generate_otp_code(6)
+    otp_digest = hash_otp(user_id, purpose, raw_otp)
+    otp_id = f"otp_{uuid.uuid4().hex[:12]}"
 
     with get_connection() as conn:
-        existing = conn.execute("SELECT id FROM users WHERE lower(email) = ?", (clean_email,)).fetchone()
-        if existing:
-            raise AuthError("An account with this email address already exists.", status_code=409)
-
+        conn.execute(
+            "UPDATE otp_codes SET used = 1 WHERE user_id = ? AND purpose = ? AND used = 0",
+            (user_id, purpose),
+        )
         conn.execute(
             """
-            INSERT INTO users (id, full_name, email, password_hash, role, is_verified, is_active, created_at, updated_at, last_login)
-            VALUES (?, ?, ?, ?, 'USER', 1, 1, ?, ?, NULL)
+            INSERT INTO otp_codes (id, user_id, purpose, otp_hash, expires_at, attempts, max_attempts, used, created_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)
             """,
-            (user_id, full_name.strip(), clean_email, pw_hash, now, now),
+            (otp_id, user_id, purpose, otp_digest, exp_dt.isoformat(), OTP_MAX_ATTEMPTS, now_dt.isoformat()),
         )
         conn.commit()
-        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 
-    log_auth_event("REGISTER", user_id=user_id, email=clean_email, detail="Account registered as USER", ip_address=ip_address)
-    return _row_to_public_user(row)
+    return {
+        "otp_id": otp_id,
+        "raw_otp": raw_otp,
+        "expires_in": OTP_EXPIRE_MINUTES * 60,
+    }
 
 
-def authenticate_user(
-    email: str,
-    password: str,
-    remember_me: bool = False,
-    ip_address: str = "",
-) -> Dict[str, Any]:
-    """Authenticate user credentials via Argon2 and issue JWT access + rotated refresh tokens."""
-    clean_email = email.strip().lower()
+def _verify_otp_record(user_id: str, purpose: str, otp_code: str, ip_address: str = "") -> None:
+    """Validate 6-digit OTP with constant-time digest match, expiry check, and 5-attempt lock."""
+    clean_otp = (otp_code or "").strip()
+    if len(clean_otp) != 6 or not clean_otp.isdigit():
+        raise AuthError("OTP code must be a 6-digit number.", status_code=400)
+
+    now_dt = datetime.now(timezone.utc)
     with get_connection() as conn:
-        row = conn.execute("SELECT * FROM users WHERE lower(email) = ?", (clean_email,)).fetchone()
+        row = conn.execute(
+            """
+            SELECT * FROM otp_codes
+            WHERE user_id = ? AND purpose = ? AND used = 0
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (user_id, purpose),
+        ).fetchone()
 
-    if not row or not verify_password(password, row["password_hash"]):
-        log_auth_event("LOGIN_FAILED", email=clean_email, detail="Invalid credentials", ip_address=ip_address)
-        raise AuthError("Invalid email or password.", status_code=401)
+        if not row:
+            raise AuthError("No active OTP found. Please request a new OTP code.", status_code=400)
 
-    if not row["is_active"]:
-        log_auth_event("LOGIN_BLOCKED", user_id=row["id"], email=clean_email, detail="Inactive account", ip_address=ip_address)
-        raise AuthError("This account has been deactivated. Contact an administrator.", status_code=403)
+        if datetime.fromisoformat(row["expires_at"]) <= now_dt:
+            conn.execute("UPDATE otp_codes SET used = 1 WHERE id = ?", (row["id"],))
+            conn.commit()
+            raise AuthError("OTP code has expired. Please request a new OTP code.", status_code=400)
 
+        expected_hash = row["otp_hash"]
+        provided_hash = hash_otp(user_id, purpose, clean_otp)
+        if not hmac.compare_digest(expected_hash, provided_hash):
+            new_attempts = int(row["attempts"]) + 1
+            max_attempts = int(row["max_attempts"])
+            if new_attempts >= max_attempts:
+                conn.execute(
+                    "UPDATE otp_codes SET attempts = ?, used = 1 WHERE id = ?",
+                    (new_attempts, row["id"]),
+                )
+                conn.commit()
+                log_auth_event(
+                    "OTP_LOCKED",
+                    user_id=user_id,
+                    detail=f"Exceeded {max_attempts} invalid OTP attempts ({purpose})",
+                    ip_address=ip_address,
+                )
+                raise AuthError(
+                    "Too many invalid OTP attempts. This OTP has been locked; request a new code.",
+                    status_code=429,
+                )
+            conn.execute("UPDATE otp_codes SET attempts = ? WHERE id = ?", (new_attempts, row["id"]))
+            conn.commit()
+            remaining = max_attempts - new_attempts
+            raise AuthError(
+                f"Invalid OTP code. {remaining} attempt{'s' if remaining != 1 else ''} remaining.",
+                status_code=401,
+            )
+
+        conn.execute("UPDATE otp_codes SET used = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+
+
+def _issue_session_tokens(row: Any, remember_me: bool = False, ip_address: str = "", login_method: str = "PASSWORD") -> Dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
     access_info = create_access_token(user_id=row["id"], email=row["email"], role=row["role"])
     family_id = f"fam_{uuid.uuid4().hex[:12]}"
@@ -131,14 +189,445 @@ def authenticate_user(
         conn.commit()
         updated_row = conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
 
-    log_auth_event("LOGIN_SUCCESS", user_id=row["id"], email=clean_email, detail=f"Role={row['role']}", ip_address=ip_address)
+    log_auth_event(
+        "LOGIN_SUCCESS",
+        user_id=row["id"],
+        email=row["email"],
+        detail=f"Method={login_method} Role={row['role']}",
+        ip_address=ip_address,
+    )
     return {
+        "otp_required": False,
         "access_token": access_info["token"],
         "expires_in": access_info["expires_in"],
         "refresh_token": refresh_info["token"],
         "refresh_max_age": refresh_info["max_age_seconds"],
         "user": _row_to_public_user(updated_row),
     }
+
+
+def register_user(full_name: str, email: str, password: str, ip_address: str = "") -> Dict[str, Any]:
+    """
+    Create a new unverified USER account in SQLite, store a hashed single-use verification token
+    AND a 6-digit email verification OTP with expiry, and send verification via SMTP / dev outbox.
+    """
+    clean_email = email.strip().lower()
+    clean_name = full_name.strip()
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    user_id = f"usr_{uuid.uuid4().hex[:12]}"
+    pw_hash = hash_password(password)
+
+    raw_verify_token = secrets.token_urlsafe(32)
+    verify_hash = hash_token(raw_verify_token)
+    verify_expiry = (now_dt + timedelta(hours=EMAIL_VERIFICATION_EXPIRE_HOURS)).isoformat()
+
+    with get_connection() as conn:
+        existing = conn.execute("SELECT id FROM users WHERE lower(email) = ?", (clean_email,)).fetchone()
+        if existing:
+            raise AuthError("An account with this email address already exists.", status_code=409)
+
+        conn.execute(
+            """
+            INSERT INTO users (
+                id, full_name, email, password_hash, role, is_verified, is_active, otp_enabled,
+                verification_token_hash, verification_token_expiry, created_at, updated_at, last_login
+            )
+            VALUES (?, ?, ?, ?, 'USER', 0, 1, 0, ?, ?, ?, ?, NULL)
+            """,
+            (user_id, clean_name, clean_email, pw_hash, verify_hash, verify_expiry, now, now),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+
+    otp_rec = _create_otp_record(user_id, "EMAIL_VERIFY")
+
+    try:
+        delivery = send_verification_email(
+            to_email=clean_email,
+            full_name=clean_name,
+            raw_token=raw_verify_token,
+            expires_hours=EMAIL_VERIFICATION_EXPIRE_HOURS,
+            otp_code=otp_rec["raw_otp"],
+        )
+    except EmailDeliveryError as exc:
+        with get_connection() as conn:
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            conn.commit()
+        raise AuthError(str(exc), status_code=503) from exc
+
+    log_auth_event(
+        "REGISTER_PENDING_VERIFICATION",
+        user_id=user_id,
+        email=clean_email,
+        detail=f"Account created (is_verified=0); delivery_mode={delivery['delivery_mode']}",
+        ip_address=ip_address,
+    )
+    return {
+        "user": _row_to_public_user(row),
+        "delivery_mode": delivery["delivery_mode"],
+        "dev_verification_url": delivery.get("action_url"),
+        "dev_otp": delivery.get("dev_otp"),
+    }
+
+
+def verify_email_token(raw_token: str, ip_address: str = "") -> Dict[str, Any]:
+    """Validate an email verification token and mark the user account as verified."""
+    clean_token = (raw_token or "").strip()
+    if len(clean_token) < 16:
+        raise AuthError("Invalid verification token.", status_code=400)
+
+    token_digest = hash_token(clean_token)
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE verification_token_hash = ?",
+            (token_digest,),
+        ).fetchone()
+
+        if not row:
+            used_row = conn.execute(
+                "SELECT user_id FROM used_verification_tokens WHERE token_hash = ?",
+                (token_digest,),
+            ).fetchone()
+            if used_row:
+                raise AuthError("Email already verified.", status_code=400)
+            raise AuthError("Invalid verification token.", status_code=400)
+
+        if row["is_verified"]:
+            conn.execute(
+                "UPDATE users SET verification_token_hash = NULL, verification_token_expiry = NULL WHERE id = ?",
+                (row["id"],),
+            )
+            conn.commit()
+            raise AuthError("Email already verified.", status_code=400)
+
+        expiry_raw = row["verification_token_expiry"]
+        if not expiry_raw or datetime.fromisoformat(expiry_raw) <= now_dt:
+            log_auth_event(
+                "EMAIL_VERIFY_EXPIRED",
+                user_id=row["id"],
+                email=row["email"],
+                detail="Expired verification link clicked",
+                ip_address=ip_address,
+            )
+            raise AuthError("Verification link expired.", status_code=400)
+
+        conn.execute(
+            """
+            UPDATE users
+            SET is_verified = 1,
+                verification_token_hash = NULL,
+                verification_token_expiry = NULL,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (now_iso, row["id"]),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO used_verification_tokens (token_hash, user_id, used_at) VALUES (?, ?, ?)",
+            (token_digest, row["id"], now_iso),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
+
+    log_auth_event(
+        "EMAIL_VERIFIED",
+        user_id=updated["id"],
+        email=updated["email"],
+        detail="Email ownership verified via single-use token",
+        ip_address=ip_address,
+    )
+    return {
+        "verified": True,
+        "message": "Email verified successfully.",
+        "user": _row_to_public_user(updated),
+    }
+
+
+def resend_verification_email(email: str, ip_address: str = "") -> Dict[str, Any]:
+    """Generate a new time-limited verification token and resend verification email."""
+    clean_email = email.strip().lower()
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM users WHERE lower(email) = ?", (clean_email,)).fetchone()
+        if not row:
+            return {
+                "sent": False,
+                "message": "If an unverified account exists for that email, a verification link has been sent.",
+            }
+        if not row["is_active"]:
+            raise AuthError("This account has been deactivated. Contact an administrator.", status_code=403)
+        if row["is_verified"]:
+            raise AuthError("Email already verified.", status_code=400)
+
+        now_dt = datetime.now(timezone.utc)
+        raw_token = secrets.token_urlsafe(32)
+        verify_hash = hash_token(raw_token)
+        verify_expiry = (now_dt + timedelta(hours=EMAIL_VERIFICATION_EXPIRE_HOURS)).isoformat()
+
+        conn.execute(
+            """
+            UPDATE users
+            SET verification_token_hash = ?, verification_token_expiry = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (verify_hash, verify_expiry, now_dt.isoformat(), row["id"]),
+        )
+        conn.commit()
+
+    otp_rec = _create_otp_record(row["id"], "EMAIL_VERIFY")
+
+    try:
+        delivery = send_verification_email(
+            to_email=clean_email,
+            full_name=row["full_name"],
+            raw_token=raw_token,
+            expires_hours=EMAIL_VERIFICATION_EXPIRE_HOURS,
+            otp_code=otp_rec["raw_otp"],
+        )
+    except EmailDeliveryError as exc:
+        raise AuthError(str(exc), status_code=503) from exc
+
+    log_auth_event(
+        "VERIFICATION_EMAIL_RESENT",
+        user_id=row["id"],
+        email=clean_email,
+        detail=f"Issued fresh verification token & OTP; delivery_mode={delivery['delivery_mode']}",
+        ip_address=ip_address,
+    )
+    return {
+        "sent": True,
+        "delivery_mode": delivery["delivery_mode"],
+        "dev_verification_url": delivery.get("action_url"),
+        "dev_otp": delivery.get("dev_otp"),
+        "message": (
+            "Verification email sent."
+            if delivery["delivery_mode"] == "smtp"
+            else "Local dev verification link & OTP generated (SMTP not configured in .env)."
+        ),
+    }
+
+
+def verify_email_with_otp(email: str, otp_code: str, ip_address: str = "") -> Dict[str, Any]:
+    """Verify pending user's email address using their 6-digit EMAIL_VERIFY OTP code."""
+    clean_email = email.strip().lower()
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM users WHERE lower(email) = ?", (clean_email,)).fetchone()
+    if not row:
+        raise AuthError("No matching account found for that email.", status_code=404)
+    if row["is_verified"]:
+        raise AuthError("Email already verified.", status_code=400)
+    if not row["is_active"]:
+        raise AuthError("This account has been deactivated.", status_code=403)
+
+    _verify_otp_record(row["id"], "EMAIL_VERIFY", otp_code, ip_address=ip_address)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.execute(
+            """
+            UPDATE users
+            SET is_verified = 1,
+                verification_token_hash = NULL,
+                verification_token_expiry = NULL,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (now_iso, row["id"]),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
+
+    log_auth_event(
+        "EMAIL_VERIFIED_OTP",
+        user_id=updated["id"],
+        email=updated["email"],
+        detail="Email verified via 6-digit OTP",
+        ip_address=ip_address,
+    )
+    return {
+        "verified": True,
+        "message": "Email verified successfully.",
+        "user": _row_to_public_user(updated),
+    }
+
+
+def authenticate_user(
+    email: str,
+    password: str,
+    remember_me: bool = False,
+    ip_address: str = "",
+) -> Dict[str, Any]:
+    """
+    Authenticate credentials via Argon2, enforce email verification, and either
+    issue a 2FA OTP challenge (when otp_enabled or REQUIRE_LOGIN_OTP=true) or issue JWT tokens.
+    """
+    clean_email = email.strip().lower()
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM users WHERE lower(email) = ?", (clean_email,)).fetchone()
+
+    if not row or not verify_password(password, row["password_hash"]):
+        log_auth_event("LOGIN_FAILED", email=clean_email, detail="Invalid credentials", ip_address=ip_address)
+        raise AuthError("Invalid email or password.", status_code=401)
+
+    if not row["is_active"]:
+        log_auth_event("LOGIN_BLOCKED", user_id=row["id"], email=clean_email, detail="Inactive account", ip_address=ip_address)
+        raise AuthError("This account has been deactivated. Contact an administrator.", status_code=403)
+
+    if not row["is_verified"]:
+        log_auth_event(
+            "LOGIN_BLOCKED_UNVERIFIED",
+            user_id=row["id"],
+            email=clean_email,
+            detail="Attempted login prior to email verification",
+            ip_address=ip_address,
+        )
+        raise AuthError(
+            "Email verification required. Please verify your email before signing in.",
+            status_code=403,
+        )
+
+    require_global_otp = os.getenv("REQUIRE_LOGIN_OTP", "").strip().lower() in ("1", "true", "yes")
+    keys = row.keys() if hasattr(row, "keys") else []
+    user_otp_enabled = bool(row["otp_enabled"]) if "otp_enabled" in keys else False
+
+    if require_global_otp or user_otp_enabled:
+        otp_rec = _create_otp_record(row["id"], "LOGIN_2FA")
+        try:
+            delivery = send_otp_email(
+                to_email=clean_email,
+                full_name=row["full_name"],
+                otp_code=otp_rec["raw_otp"],
+                purpose_label="Two-Factor Sign-In Verification",
+                expires_minutes=OTP_EXPIRE_MINUTES,
+            )
+        except EmailDeliveryError as exc:
+            raise AuthError(str(exc), status_code=503) from exc
+
+        challenge = create_otp_challenge_token(
+            user_id=row["id"],
+            email=clean_email,
+            purpose="LOGIN_2FA",
+            remember_me=remember_me,
+        )
+        log_auth_event("LOGIN_2FA_OTP_SENT", user_id=row["id"], email=clean_email, ip_address=ip_address)
+        return {
+            "otp_required": True,
+            "challenge_token": challenge["token"],
+            "purpose": "LOGIN_2FA",
+            "expires_in": challenge["expires_in"],
+            "delivery_mode": delivery["delivery_mode"],
+            "dev_otp": delivery.get("dev_otp"),
+            "message": (
+                "Two-factor verification required. Enter the 6-digit OTP sent to your email."
+                if delivery["delivery_mode"] == "smtp"
+                else "Two-factor verification required. Enter the 6-digit local dev OTP below."
+            ),
+        }
+
+    return _issue_session_tokens(row, remember_me=remember_me, ip_address=ip_address, login_method="PASSWORD")
+
+
+def request_login_otp(email: str, remember_me: bool = False, ip_address: str = "") -> Dict[str, Any]:
+    """Initiate passwordless Email OTP login for a verified active user."""
+    clean_email = email.strip().lower()
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM users WHERE lower(email) = ?", (clean_email,)).fetchone()
+
+    if not row:
+        raise AuthError("No account found for that email address.", status_code=404)
+    if not row["is_active"]:
+        raise AuthError("This account has been deactivated. Contact an administrator.", status_code=403)
+    if not row["is_verified"]:
+        raise AuthError("Email verification required. Please verify your email before signing in.", status_code=403)
+
+    otp_rec = _create_otp_record(row["id"], "LOGIN_OTP")
+    try:
+        delivery = send_otp_email(
+            to_email=clean_email,
+            full_name=row["full_name"],
+            otp_code=otp_rec["raw_otp"],
+            purpose_label="One-Time Sign-In Code",
+            expires_minutes=OTP_EXPIRE_MINUTES,
+        )
+    except EmailDeliveryError as exc:
+        raise AuthError(str(exc), status_code=503) from exc
+
+    challenge = create_otp_challenge_token(
+        user_id=row["id"],
+        email=clean_email,
+        purpose="LOGIN_OTP",
+        remember_me=remember_me,
+    )
+    log_auth_event("LOGIN_OTP_REQUESTED", user_id=row["id"], email=clean_email, ip_address=ip_address)
+    return {
+        "otp_required": True,
+        "challenge_token": challenge["token"],
+        "purpose": "LOGIN_OTP",
+        "expires_in": challenge["expires_in"],
+        "delivery_mode": delivery["delivery_mode"],
+        "dev_otp": delivery.get("dev_otp"),
+        "message": (
+            "A 6-digit login OTP has been sent to your email."
+            if delivery["delivery_mode"] == "smtp"
+            else "Local dev 6-digit login OTP generated below (SMTP not configured in .env)."
+        ),
+    }
+
+
+def verify_login_otp(challenge_token: str, otp_code: str, ip_address: str = "") -> Dict[str, Any]:
+    """Validate OTP challenge JWT + 6-digit OTP code and issue full access/refresh tokens."""
+    try:
+        payload = decode_token(challenge_token)
+    except jwt.ExpiredSignatureError:
+        raise AuthError("OTP verification session expired. Please request a new code.", status_code=401)
+    except jwt.InvalidTokenError:
+        raise AuthError("Invalid OTP challenge token.", status_code=401)
+
+    if payload.get("type") != "otp_challenge" or payload.get("purpose") not in ("LOGIN_2FA", "LOGIN_OTP"):
+        raise AuthError("Malformed OTP challenge token.", status_code=401)
+
+    user_id = payload.get("sub")
+    purpose = payload.get("purpose")
+    remember_me = bool(payload.get("remember_me", False))
+
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row:
+        raise AuthError("User account not found.", status_code=404)
+    if not row["is_active"]:
+        raise AuthError("This account has been deactivated.", status_code=403)
+    if not row["is_verified"]:
+        raise AuthError("Email verification required before signing in.", status_code=403)
+
+    _verify_otp_record(row["id"], purpose, otp_code, ip_address=ip_address)
+    return _issue_session_tokens(row, remember_me=remember_me, ip_address=ip_address, login_method=purpose)
+
+
+def set_user_otp_2fa(user_id: str, enabled: bool, current_password: str, ip_address: str = "") -> Dict[str, Any]:
+    """Enable or disable mandatory 2FA Email OTP on login after confirming current password."""
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            raise AuthError("User not found.", status_code=404)
+        if not verify_password(current_password, row["password_hash"]):
+            raise AuthError("Current password is incorrect.", status_code=401)
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "UPDATE users SET otp_enabled = ?, updated_at = ? WHERE id = ?",
+            (1 if enabled else 0, now, user_id),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+
+    log_auth_event(
+        "OTP_2FA_ENABLED" if enabled else "OTP_2FA_DISABLED",
+        user_id=user_id,
+        email=updated["email"],
+        ip_address=ip_address,
+    )
+    return _row_to_public_user(updated)
 
 
 def rotate_refresh_token(raw_refresh_token: str, ip_address: str = "") -> Dict[str, Any]:
@@ -185,6 +674,8 @@ def rotate_refresh_token(raw_refresh_token: str, ip_address: str = "") -> Dict[s
         user_row = conn.execute("SELECT * FROM users WHERE id = ?", (rt_row["user_id"],)).fetchone()
         if not user_row or not user_row["is_active"]:
             raise AuthError("User account is inactive or missing.", status_code=403)
+        if not user_row["is_verified"]:
+            raise AuthError("Email verification required before refreshing session.", status_code=403)
 
         remember_me = bool(rt_row["remember_me"])
         new_access = create_access_token(user_id=user_row["id"], email=user_row["email"], role=user_row["role"])
@@ -304,8 +795,8 @@ def change_user_password(user_id: str, current_password: str, new_password: str)
     log_auth_event("PASSWORD_CHANGED", user_id=user_id, email=row["email"])
 
 
-def create_password_reset_token(email: str, ip_address: str = "") -> Optional[str]:
-    """Generate a single-use password reset token if email exists (never reveals existence to caller)."""
+def create_password_reset_token(email: str, ip_address: str = "", send_mail: bool = True) -> Optional[Dict[str, Optional[str]]]:
+    """Generate a single-use password reset token if email exists and send reset email via SMTP or dev outbox."""
     clean_email = email.strip().lower()
     with get_connection() as conn:
         row = conn.execute("SELECT * FROM users WHERE lower(email) = ?", (clean_email,)).fetchone()
@@ -313,6 +804,7 @@ def create_password_reset_token(email: str, ip_address: str = "") -> Optional[st
             return None
 
         raw_token = secrets.token_urlsafe(32)
+        reset_id = f"rst_{uuid.uuid4().hex[:12]}"
         now = datetime.now(timezone.utc)
         exp = now + timedelta(minutes=PASSWORD_RESET_EXPIRE_MINUTES)
         conn.execute(
@@ -320,12 +812,31 @@ def create_password_reset_token(email: str, ip_address: str = "") -> Optional[st
             INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, used, created_at)
             VALUES (?, ?, ?, ?, 0, ?)
             """,
-            (f"rst_{uuid.uuid4().hex[:12]}", row["id"], hash_token(raw_token), exp.isoformat(), now.isoformat()),
+            (reset_id, row["id"], hash_token(raw_token), exp.isoformat(), now.isoformat()),
         )
         conn.commit()
 
+    delivery = {"delivery_mode": "smtp", "action_url": None}
+    if send_mail:
+        try:
+            delivery = send_password_reset_email(
+                to_email=clean_email,
+                full_name=row["full_name"],
+                raw_token=raw_token,
+                expires_minutes=PASSWORD_RESET_EXPIRE_MINUTES,
+            )
+        except EmailDeliveryError as exc:
+            with get_connection() as conn:
+                conn.execute("DELETE FROM password_reset_tokens WHERE id = ?", (reset_id,))
+                conn.commit()
+            raise AuthError(str(exc), status_code=503) from exc
+
     log_auth_event("PASSWORD_RESET_REQUESTED", user_id=row["id"], email=clean_email, ip_address=ip_address)
-    return raw_token
+    return {
+        "raw_token": raw_token,
+        "delivery_mode": delivery["delivery_mode"],
+        "dev_reset_url": delivery.get("action_url"),
+    }
 
 
 def reset_password_with_token(raw_token: str, new_password: str, ip_address: str = "") -> None:

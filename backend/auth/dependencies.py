@@ -113,6 +113,11 @@ def get_current_user(payload: Dict[str, Any] = Depends(get_current_token_payload
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is deactivated.",
         )
+    if not user["is_verified"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email verification required before accessing protected resources.",
+        )
     user["_auth_provider"] = "local"
     user["_token_jti"] = payload["jti"]
     user["_token_exp"] = payload.get("exp")

@@ -45,20 +45,33 @@ export default function UserProfileMenu() {
   };
 
   return (
-    <div className="user-profile-menu" ref={menuRef}>
-      <button
-        type="button"
-        className="user-menu-trigger"
-        onClick={() => setOpen((prev) => !prev)}
-        aria-expanded={open}
-      >
-        <span className="user-avatar-chip">{initials}</span>
-        <span className="user-trigger-info">
-          <span className="user-trigger-name">{user.full_name}</span>
-          <span className={roleClass}>{user.role}</span>
-        </span>
-        <ChevronDown size={15} className={`chevron ${open ? "rotated" : ""}`} />
-      </button>
+    <div className="header-profile-group">
+      {location.pathname !== "/profile" && (
+        <Link to="/profile" className="btn-secondary profile-nav-btn">
+          <UserIcon size={14} />
+          <span>Profile</span>
+        </Link>
+      )}
+      {location.pathname !== "/dashboard" && (
+        <Link to="/dashboard" className="btn-secondary profile-nav-btn">
+          <LayoutDashboard size={14} />
+          <span>Home</span>
+        </Link>
+      )}
+      <div className="user-profile-menu" ref={menuRef}>
+        <button
+          type="button"
+          className="user-menu-trigger"
+          onClick={() => setOpen((prev) => !prev)}
+          aria-expanded={open}
+        >
+          <span className="user-avatar-chip">{initials}</span>
+          <span className="user-trigger-info">
+            <span className="user-trigger-name">{user.full_name}</span>
+            <span className={roleClass}>{user.role}</span>
+          </span>
+          <ChevronDown size={15} className={`chevron ${open ? "rotated" : ""}`} />
+        </button>
 
       {open && (
         <div className="user-dropdown glass-panel">
@@ -74,20 +87,18 @@ export default function UserProfileMenu() {
               className={`dropdown-item ${location.pathname === "/dashboard" ? "active" : ""}`}
               onClick={() => setOpen(false)}
             >
-              <UserIcon size={15} />
-              <span>Personal Dashboard &amp; Security</span>
+              <LayoutDashboard size={15} />
+              <span>FraudRing AI Dashboard</span>
             </Link>
 
-            {(user.role === "INVESTIGATOR" || user.role === "ADMIN") && (
-              <Link
-                to="/investigator"
-                className={`dropdown-item ${location.pathname === "/investigator" ? "active" : ""}`}
-                onClick={() => setOpen(false)}
-              >
-                <UserCheck size={15} />
-                <span>Investigator Workbench</span>
-              </Link>
-            )}
+            <Link
+              to="/profile"
+              className={`dropdown-item ${location.pathname === "/profile" ? "active" : ""}`}
+              onClick={() => setOpen(false)}
+            >
+              <UserIcon size={15} />
+              <span>Profile &amp; Security Settings</span>
+            </Link>
 
             {user.role === "ADMIN" && (
               <Link
@@ -107,6 +118,7 @@ export default function UserProfileMenu() {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

@@ -102,12 +102,17 @@ app.include_router(user_router)
 
 
 FRONTEND_DIST_DIR = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+_SPA_NO_CACHE_HEADERS = {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
 
 
 @app.get("/")
 def root():
     if FRONTEND_DIST_DIR.exists() and (FRONTEND_DIST_DIR / "index.html").exists():
-        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
+        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"), headers=_SPA_NO_CACHE_HEADERS)
     return {
         "service": "FraudRing AI",
         "tagline": "Detecting the connections behind payment fraud.",
@@ -523,4 +528,4 @@ if FRONTEND_DIST_DIR.exists():
         target_file = FRONTEND_DIST_DIR / full_path
         if full_path and target_file.is_file():
             return FileResponse(str(target_file))
-        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
+        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"), headers=_SPA_NO_CACHE_HEADERS)

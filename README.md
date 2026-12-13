@@ -168,8 +168,15 @@ Open `http://localhost:5173` in your browser.
 | `DELETE` | `/ai/conversations/{id}` | Delete a stored conversation |
 | `POST` | `/ai/investigation-report` | Generate structured JSON/Markdown report across ML, SHAP, and Neo4j |
 | `GET` | `/ai/investigation-report/{id}/pdf` | Download formal investigation report as PDF |
-| `POST` | `/api/auth/register` | Register a new `USER` account (Argon2id hashed, blocks `role` escalation) |
-| `POST` | `/api/auth/login` | Authenticate with email/password (`JWT` access + HTTP-only refresh cookie) |
+| `POST` | `/api/auth/register` | Register a new unverified `USER` account (`is_verified=false`) & send SMTP verification link |
+| `POST` | `/api/auth/verify-email` | Verify user email using single-use expiring token (`is_verified=true`) |
+| `POST` | `/api/auth/verify-otp` | Verify pending account email using 6-digit Email OTP (5-attempt lock) |
+| `GET` | `/api/auth/verify-email` | Verify user email directly via emailed link query token |
+| `POST` | `/api/auth/resend-verification` | Issue fresh verification token + 6-digit OTP and resend email |
+| `POST` | `/api/auth/login` | Authenticate verified user (`JWT` access + refresh cookie, or 2FA OTP challenge) |
+| `POST` | `/api/auth/otp/request-login` | Send 6-digit single-use Email OTP for passwordless sign-in |
+| `POST` | `/api/auth/otp/verify-login` | Verify 2FA or passwordless OTP challenge and issue JWT + refresh cookie |
+| `POST` | `/api/auth/otp/toggle-2fa` | Enable or disable Two-Factor Email OTP on login |
 | `POST` | `/api/auth/firebase-session` | Verify Firebase ID Token & sync user/role in Cloud Firestore |
 | `POST` | `/api/auth/refresh` | Rotate HTTP-only refresh token with reuse detection |
 | `POST` | `/api/auth/logout` | Blacklist access token JTI & revoke refresh cookie |

@@ -70,20 +70,26 @@ export default function RegisterPage() {
 
     setSubmitting(true);
     try {
-      await register({
+      const regRes = await register({
         full_name: fullName.trim(),
         email: email.trim(),
         password,
         confirm_password: confirmPassword,
         accept_terms: acceptTerms,
       });
-      setSuccessMsg("Registration successful! Redirecting to sign in...");
+      setSuccessMsg(regRes?.message || "Verification email sent. Please check your inbox.");
       setTimeout(() => {
-        navigate("/login", {
+        navigate("/verification-pending", {
           replace: true,
-          state: { registeredSuccess: true, registeredEmail: email.trim() },
+          state: {
+            email: email.trim(),
+            message: regRes?.message || "Verification email sent.",
+            delivery_mode: regRes?.delivery_mode || "smtp",
+            dev_verification_url: regRes?.dev_verification_url || null,
+            dev_otp: regRes?.dev_otp || null,
+          },
         });
-      }, 900);
+      }, 700);
     } catch (err) {
       setError(err.message || "Unable to register account.");
     } finally {

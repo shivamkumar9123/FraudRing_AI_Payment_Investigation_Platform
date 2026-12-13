@@ -11,7 +11,7 @@ import {
   User,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { changePassword, fetchUserDashboard, updateProfile } from "../services/authApi";
+import { changePassword, fetchUserDashboard, toggleOtp2FA, updateProfile } from "../services/authApi";
 import UserProfileMenu from "../components/UserProfileMenu";
 
 export default function UserDashboard() {
@@ -31,6 +31,11 @@ export default function UserDashboard() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [pwSaving, setPwSaving] = useState(false);
   const [pwStatus, setPwStatus] = useState({ type: "", text: "" });
+
+  // 2FA OTP toggle state
+  const [otpPassword, setOtpPassword] = useState("");
+  const [otpSaving, setOtpSaving] = useState(false);
+  const [otpStatus, setOtpStatus] = useState({ type: "", text: "" });
 
   useEffect(() => {
     if (user?.full_name) {
@@ -101,6 +106,35 @@ export default function UserDashboard() {
     }
   };
 
+  const handleToggleOtp2FA = async (e) => {
+    e.preventDefault();
+    setOtpStatus({ type: "", text: "" });
+    if (!otpPassword) {
+      setOtpStatus({ type: "error", text: "Enter your current password to confirm 2FA change." });
+      return;
+    }
+    setOtpSaving(true);
+    try {
+      const nextEnabled = !Boolean(user?.otp_enabled);
+      const updated = await toggleOtp2FA({
+        enabled: nextEnabled,
+        current_password: otpPassword,
+      });
+      await refreshUserProfile();
+      setOtpPassword("");
+      setOtpStatus({
+        type: "success",
+        text: updated.otp_enabled
+          ? "Two-Factor Email OTP enabled for future sign-ins."
+          : "Two-Factor Email OTP disabled.",
+      });
+    } catch (err) {
+      setOtpStatus({ type: "error", text: err.message });
+    } finally {
+      setOtpSaving(false);
+    }
+  };
+
   return (
     <div className="app-container">
       <header className="top-header">
@@ -120,9 +154,12 @@ export default function UserDashboard() {
         </div>
 
         <div className="header-actions">
-          {(user?.role === "ADMIN" || user?.role === "INVESTIGATOR") && (
-            <Link to={user.role === "ADMIN" ? "/admin" : "/investigator"} className="btn-primary">
-              <Shield size={15} /> Open Investigation Workbench
+          <Link to="/dashboard" className="btn-primary">
+            <Shield size={15} /> Open FraudRing Dashboard
+          </Link>
+          {user?.role === "ADMIN" && (
+            <Link to="/admin" className="btn-secondary">
+              Admin Control Center
             </Link>
           )}
           <UserProfileMenu />
@@ -265,6 +302,51 @@ export default function UserDashboard() {
               </div>
               <button type="submit" className="auth-submit-btn" disabled={pwSaving}>
                 {pwSaving ? "Updating..." : "Change Password"}
+              </button>
+            </form>
+          </section>
+
+          <section className="panel-card glass-panel">
+            <div className="panel-card-header">
+              <h2>
+                <Shield size={18} /> Two-Factor Email OTP
+              </h2>
+              <span className={`status-pill ${user?.otp_enabled ? "status-active" : "status-inactive"}`}>
+                {user?.otp_enabled ? "2FA ENABLED" : "2FA OPTIONAL"}
+              </span>
+            </div>
+
+            {otpStatus.text && (
+              <div className={`auth-alert auth-alert-${otpStatus.type}`}>
+                {otpStatus.type === "success" ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+                <span>{otpStatus.text}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleToggleOtp2FA} className="auth-form">
+              <p className="auth-subtitle">
+                Require a single-use 6-digit Email OTP challenge after entering your password on sign-in.
+              </p>
+              <div className="auth-field">
+                <label htmlFor="otp-confirm-pw">Confirm Current Password</label>
+                <div className="auth-input-wrap">
+                  <Lock size={15} className="auth-input-icon" />
+                  <input
+                    id="otp-confirm-pw"
+                    type="password"
+                    value={otpPassword}
+                    onChange={(e) => setOtpPassword(e.target.value)}
+                    placeholder="Enter current password"
+                    required
+                  />
+                </div>
+              </div>
+              <button type="submit" className="auth-submit-btn" disabled={otpSaving}>
+                {otpSaving
+                  ? "Updating 2FA..."
+                  : user?.otp_enabled
+                    ? "Disable Two-Factor Email OTP"
+                    : "Enable Two-Factor Email OTP"}
               </button>
             </form>
           </section>

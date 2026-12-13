@@ -9,6 +9,8 @@ import {
   refreshSession,
   registerSessionExpiredHandler,
   registerUser,
+  requestLoginOtp,
+  verifyLoginOtp,
   exchangeFirebaseSession,
 } from "../services/authApi";
 import {
@@ -19,13 +21,12 @@ import {
   firebaseSignOut,
   initFirebaseClient,
   isFirebaseConfigured,
+  waitForFirebaseAuthReady,
 } from "../services/firebaseClient";
 
 const AuthContext = createContext(null);
 
-export function getHomeRouteForRole(role) {
-  if (role === "ADMIN") return "/admin";
-  if (role === "INVESTIGATOR") return "/investigator";
+export function getHomeRouteForRole(_role) {
   return "/dashboard";
 }
 
@@ -67,7 +68,23 @@ export function AuthProvider({ children }) {
             if (active) setUser(me);
             return;
           } catch {
-            // Fall through to cookie-based silent refresh
+            // Fall through to Firebase / cookie-based silent refresh
+          }
+        }
+
+        if (isFirebaseConfigured()) {
+          const fbUser = await waitForFirebaseAuthReady();
+          if (fbUser) {
+            try {
+              const fbToken = await fbUser.getIdToken();
+              const synced = await exchangeFirebaseSession(fbToken, fbUser.displayName || null, true);
+              if (active && synced?.user) {
+                setUser(synced.user);
+                return;
+              }
+            } catch {
+              // Fall through cleanly
+            }
           }
         }
 
@@ -96,9 +113,24 @@ export function AuthProvider({ children }) {
       const { idToken } = await firebaseSignInEmail(email, password, remember_me);
       const data = await exchangeFirebaseSession(idToken, null, remember_me);
       setUser(data.user);
-      return data.user;
+      return { otp_required: false, user: data.user };
     }
     const data = await loginUser({ email, password, remember_me });
+    if (data?.otp_required) {
+      return data;
+    }
+    setUser(data.user);
+    return { otp_required: false, user: data.user };
+  }, []);
+
+  const requestOtpLogin = useCallback(async ({ email, remember_me }) => {
+    setSessionExpired(false);
+    return requestLoginOtp({ email, remember_me });
+  }, []);
+
+  const completeOtpLogin = useCallback(async ({ challenge_token, otp_code, remember_me }) => {
+    setSessionExpired(false);
+    const data = await verifyLoginOtp({ challenge_token, otp_code, remember_me });
     setUser(data.user);
     return data.user;
   }, []);
@@ -165,6 +197,8 @@ export function AuthProvider({ children }) {
       providers,
       login,
       loginWithGoogle,
+      requestOtpLogin,
+      completeOtpLogin,
       register,
       sendPasswordReset,
       logout,
@@ -180,6 +214,8 @@ export function AuthProvider({ children }) {
       providers,
       login,
       loginWithGoogle,
+      requestOtpLogin,
+      completeOtpLogin,
       register,
       sendPasswordReset,
       logout,

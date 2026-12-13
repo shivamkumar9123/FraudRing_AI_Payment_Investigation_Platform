@@ -35,16 +35,59 @@ def init_db() -> None:
                 email TEXT NOT NULL UNIQUE COLLATE NOCASE,
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'USER' CHECK(role IN ('ADMIN', 'INVESTIGATOR', 'USER')),
-                is_verified INTEGER NOT NULL DEFAULT 1,
+                is_verified INTEGER NOT NULL DEFAULT 0,
                 is_active INTEGER NOT NULL DEFAULT 1,
+                otp_enabled INTEGER NOT NULL DEFAULT 0,
+                verification_token_hash TEXT,
+                verification_token_expiry TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 last_login TEXT
             )
             """
         )
+        # Safe idempotent migration for existing databases created prior to verification/OTP columns
+        existing_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "verification_token_hash" not in existing_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN verification_token_hash TEXT")
+        if "verification_token_expiry" not in existing_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN verification_token_expiry TEXT")
+        if "otp_enabled" not in existing_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN otp_enabled INTEGER NOT NULL DEFAULT 0")
+
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_role ON users(role)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_users_verify_hash ON users(verification_token_hash)")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS used_verification_tokens (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                used_at TEXT NOT NULL
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS otp_codes (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                purpose TEXT NOT NULL CHECK(purpose IN ('EMAIL_VERIFY', 'LOGIN_2FA', 'LOGIN_OTP')),
+                otp_hash TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 5,
+                used INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_otp_user_purpose ON otp_codes(user_id, purpose, used)")
 
         conn.execute(
             """

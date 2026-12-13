@@ -119,12 +119,61 @@ class UserPublic(BaseModel):
     role: UserRole
     is_verified: bool
     is_active: bool
+    otp_enabled: bool = False
     created_at: str
     updated_at: str
     last_login: Optional[str] = None
 
 
+class RegisterResponse(BaseModel):
+    message: str
+    verification_required: bool = True
+    delivery_mode: str = "smtp"
+    dev_verification_url: Optional[str] = None
+    dev_otp: Optional[str] = None
+    user: UserPublic
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(..., min_length=16, max_length=256)
+
+
+class VerifyEmailOtpRequest(BaseModel):
+    email: EmailStr
+    otp_code: str = Field(..., pattern=r"^\d{6}$")
+
+
+class ResendVerificationRequest(BaseModel):
+    email: EmailStr
+
+
+class RequestLoginOtpRequest(BaseModel):
+    email: EmailStr
+    remember_me: bool = False
+
+
+class VerifyLoginOtpRequest(BaseModel):
+    challenge_token: str = Field(..., min_length=16, max_length=2048)
+    otp_code: str = Field(..., pattern=r"^\d{6}$")
+
+
+class ToggleOtp2FARequest(BaseModel):
+    enabled: bool
+    current_password: str = Field(..., min_length=1, max_length=128)
+
+
+class OtpChallengeResponse(BaseModel):
+    otp_required: bool = True
+    challenge_token: str
+    purpose: str
+    expires_in: int
+    delivery_mode: str = "smtp"
+    dev_otp: Optional[str] = None
+    message: str
+
+
 class AuthResponse(BaseModel):
+    otp_required: bool = False
     access_token: str
     token_type: str = "bearer"
     expires_in: int

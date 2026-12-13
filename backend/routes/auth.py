@@ -6,7 +6,7 @@ sliding-window login rate limiting, password reset, and user profile management.
 from collections import defaultdict, deque
 import os
 import time
-from typing import Dict, Optional
+from typing import Dict, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
@@ -18,11 +18,18 @@ from backend.auth.auth_service import (
     create_password_reset_token,
     logout_user,
     register_user,
+    request_login_otp,
+    resend_verification_email,
     reset_password_with_token,
     rotate_refresh_token,
+    set_user_otp_2fa,
     update_user_profile,
+    verify_email_token,
+    verify_email_with_otp,
+    verify_login_otp,
 )
 from backend.auth.dependencies import get_current_user
+from backend.auth.email_service import is_smtp_configured
 from backend.auth.firebase_service import (
     firebase_update_profile,
     get_firebase_project_id,
@@ -37,10 +44,18 @@ from backend.schemas.auth import (
     ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
+    OtpChallengeResponse,
     RegisterRequest,
+    RegisterResponse,
+    RequestLoginOtpRequest,
+    ResendVerificationRequest,
     ResetPasswordRequest,
+    ToggleOtp2FARequest,
     UpdateProfileRequest,
     UserPublic,
+    VerifyEmailOtpRequest,
+    VerifyEmailRequest,
+    VerifyLoginOtpRequest,
 )
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
@@ -146,6 +161,8 @@ def get_auth_providers():
 
     return {
         "password_auth": True,
+        "otp_supported": True,
+        "smtp_configured": is_smtp_configured(),
         "firebase_enabled": fb_ready,
         "firebase_project_id": project_id,
         "firebase_config": public_fb_config,
@@ -193,21 +210,73 @@ def api_firebase_session(payload: FirebaseSessionBody, request: Request):
     }
 
 
-@router.post("/register", response_model=UserPublic, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
 def api_register(payload: RegisterRequest, request: Request):
     client_ip = request.client.host if request.client else ""
     try:
-        return register_user(
+        reg = register_user(
             full_name=payload.full_name,
             email=payload.email,
             password=payload.password,
             ip_address=client_ip,
         )
+        mode = reg["delivery_mode"]
+        msg = (
+            "Verification email sent. Please verify your email before signing in."
+            if mode == "smtp"
+            else "Account created (pending verification). Local dev verification link generated below."
+        )
+        return {
+            "message": msg,
+            "verification_required": True,
+            "delivery_mode": mode,
+            "dev_verification_url": reg.get("dev_verification_url"),
+            "dev_otp": reg.get("dev_otp"),
+            "user": reg["user"],
+        }
     except AuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
 
-@router.post("/login", response_model=AuthResponse)
+@router.post("/verify-email")
+def api_verify_email_post(payload: VerifyEmailRequest, request: Request):
+    client_ip = request.client.host if request.client else ""
+    try:
+        return verify_email_token(payload.token, ip_address=client_ip)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.post("/verify-otp")
+def api_verify_email_otp(payload: VerifyEmailOtpRequest, request: Request):
+    _enforce_auth_rate_limit(request, f"verify-otp:{payload.email}")
+    client_ip = request.client.host if request.client else ""
+    try:
+        return verify_email_with_otp(payload.email, payload.otp_code, ip_address=client_ip)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.get("/verify-email")
+def api_verify_email_get(token: str, request: Request):
+    client_ip = request.client.host if request.client else ""
+    try:
+        return verify_email_token(token, ip_address=client_ip)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.post("/resend-verification")
+def api_resend_verification(payload: ResendVerificationRequest, request: Request):
+    _enforce_auth_rate_limit(request, f"resend:{payload.email}")
+    client_ip = request.client.host if request.client else ""
+    try:
+        return resend_verification_email(payload.email, ip_address=client_ip)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.post("/login", response_model=Union[AuthResponse, OtpChallengeResponse])
 def api_login(payload: LoginRequest, request: Request, response: Response):
     _enforce_auth_rate_limit(request, payload.email)
     client_ip = request.client.host if request.client else ""
@@ -221,13 +290,77 @@ def api_login(payload: LoginRequest, request: Request, response: Response):
     except AuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
+    if res.get("otp_required"):
+        return res
+
     _set_refresh_cookie(response, res["refresh_token"], res["refresh_max_age"])
     return {
+        "otp_required": False,
         "access_token": res["access_token"],
         "token_type": "bearer",
         "expires_in": res["expires_in"],
         "user": res["user"],
     }
+
+
+@router.post("/otp/request-login", response_model=OtpChallengeResponse)
+def api_request_login_otp(payload: RequestLoginOtpRequest, request: Request):
+    _enforce_auth_rate_limit(request, f"otp-login:{payload.email}")
+    client_ip = request.client.host if request.client else ""
+    try:
+        return request_login_otp(
+            email=payload.email,
+            remember_me=payload.remember_me,
+            ip_address=client_ip,
+        )
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.post("/otp/verify-login", response_model=AuthResponse)
+def api_verify_login_otp(payload: VerifyLoginOtpRequest, request: Request, response: Response):
+    _enforce_auth_rate_limit(request, "otp-verify")
+    client_ip = request.client.host if request.client else ""
+    try:
+        res = verify_login_otp(
+            challenge_token=payload.challenge_token,
+            otp_code=payload.otp_code,
+            ip_address=client_ip,
+        )
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+    _set_refresh_cookie(response, res["refresh_token"], res["refresh_max_age"])
+    return {
+        "otp_required": False,
+        "access_token": res["access_token"],
+        "token_type": "bearer",
+        "expires_in": res["expires_in"],
+        "user": res["user"],
+    }
+
+
+@router.post("/otp/toggle-2fa", response_model=UserPublic)
+def api_toggle_otp_2fa(
+    payload: ToggleOtp2FARequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user.get("_auth_provider") == "firebase":
+        raise HTTPException(
+            status_code=400,
+            detail="Two-factor OTP settings for Firebase accounts are managed via your identity provider.",
+        )
+    client_ip = request.client.host if request.client else ""
+    try:
+        return set_user_otp_2fa(
+            user_id=current_user["id"],
+            enabled=payload.enabled,
+            current_password=payload.current_password,
+            ip_address=client_ip,
+        )
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
 
 @router.post("/refresh", response_model=AuthResponse)
@@ -315,13 +448,18 @@ def api_change_password(payload: ChangePasswordRequest, current_user: dict = Dep
 def api_forgot_password(payload: ForgotPasswordRequest, request: Request):
     _enforce_auth_rate_limit(request, f"forgot:{payload.email}")
     client_ip = request.client.host if request.client else ""
-    create_password_reset_token(payload.email, ip_address=client_ip)
-    return {
-        "message": (
-            "If an active account matches that email, a password reset instruction has been issued. "
-            "Check your configured mail delivery or administrator audit logs."
-        )
+    try:
+        reset_info = create_password_reset_token(payload.email, ip_address=client_ip)
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+    resp = {
+        "message": "If an active account matches that email, a password reset email has been sent."
     }
+    if reset_info and reset_info.get("delivery_mode") == "dev_outbox" and reset_info.get("dev_reset_url"):
+        resp["delivery_mode"] = "dev_outbox"
+        resp["dev_reset_url"] = reset_info["dev_reset_url"]
+        resp["message"] = "Local dev password reset link generated (SMTP not configured in .env)."
+    return resp
 
 
 @router.post("/reset-password")

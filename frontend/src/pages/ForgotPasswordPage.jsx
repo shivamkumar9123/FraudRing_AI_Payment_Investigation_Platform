@@ -33,6 +33,15 @@ export default function ForgotPasswordPage() {
       }
       const res = await forgotPassword(email.trim());
       setMessage(res.message);
+      if (res?.dev_reset_url) {
+        try {
+          const parsed = new URL(res.dev_reset_url);
+          const tok = parsed.searchParams.get("token");
+          if (tok) setToken(tok);
+        } catch {
+          // ignore
+        }
+      }
       setStep("reset");
     } catch (err) {
       setError(err.message || "Unable to process password reset request.");

@@ -2,20 +2,24 @@ import React, { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
   Eye,
   EyeOff,
+  KeyRound,
   Lock,
   LogIn,
   Mail,
   ShieldCheck,
 } from "lucide-react";
-import { getHomeRouteForRole, useAuth } from "../context/AuthContext";
+import { useAuth } from "../context/AuthContext";
 
 export default function LoginPage() {
   const {
     login,
     loginWithGoogle,
+    requestOtpLogin,
+    completeOtpLogin,
     isAuthenticated,
     user,
     providers,
@@ -26,6 +30,7 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
 
+  const [loginMode, setLoginMode] = useState("password"); // "password" | "otp"
   const [email, setEmail] = useState(location.state?.registeredEmail || "");
   const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(false);
@@ -33,58 +38,122 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState(
-    location.state?.registeredSuccess
-      ? "Account created successfully. Please sign in with your credentials."
-      : ""
+    location.state?.verifiedSuccess
+      ? "Email verified successfully. You can now sign in."
+      : location.state?.registeredSuccess
+        ? "Account created successfully. Please sign in with your credentials."
+        : ""
   );
+
+  // OTP challenge state (used for both 2FA on password login & passwordless Email OTP login)
+  const [otpChallenge, setOtpChallenge] = useState(null); // { challenge_token, purpose, expires_in, delivery_mode, dev_otp }
+  const [otpCode, setOtpCode] = useState("");
 
   useEffect(() => {
     if (isAuthenticated && user) {
-      const target = getHomeRouteForRole(user.role);
-      navigate(target, { replace: true });
+      if (!user.is_verified) {
+        navigate("/verification-pending", { replace: true, state: { email: user.email } });
+      } else {
+        navigate("/dashboard", { replace: true });
+      }
     }
   }, [isAuthenticated, user, navigate]);
 
-  const validateForm = () => {
+  const validateEmail = () => {
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       return "Please enter a valid email address.";
     }
-    if (!password) {
-      return "Please enter your password.";
-    }
     return null;
   };
 
-  const handleSubmit = async (e) => {
+  const handlePasswordSubmit = async (e) => {
     e.preventDefault();
     setError("");
     setSuccessMsg("");
     dismissSessionExpired();
 
-    const validationError = validateForm();
-    if (validationError) {
-      setError(validationError);
+    const emailErr = validateEmail();
+    if (emailErr) {
+      setError(emailErr);
+      return;
+    }
+    if (!password) {
+      setError("Please enter your password.");
       return;
     }
 
     setSubmitting(true);
     try {
-      const loggedInUser = await login({
+      const result = await login({
         email: email.trim(),
         password,
         remember_me: rememberMe,
       });
-      setSuccessMsg(`Welcome back, ${loggedInUser.full_name}. Redirecting...`);
-      const homeRoute = getHomeRouteForRole(loggedInUser.role);
-      const fromPath = location.state?.from?.pathname;
-      const safeTarget =
-        fromPath && fromPath !== "/login" && fromPath !== "/register"
-          ? fromPath
-          : homeRoute;
-      navigate(loggedInUser.role === "USER" ? homeRoute : safeTarget, { replace: true });
+      if (result?.otp_required) {
+        setOtpChallenge(result);
+        setOtpCode("");
+        setSuccessMsg(result.message || "Enter the 6-digit OTP sent to your email.");
+        return;
+      }
+      setSuccessMsg(`Welcome back, ${result.user.full_name}. Opening FraudRing AI Home...`);
+      navigate("/dashboard", { replace: true });
     } catch (err) {
       setError(err.message || "Authentication failed. Please check your credentials.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRequestEmailOtp = async (e) => {
+    e.preventDefault();
+    setError("");
+    setSuccessMsg("");
+    dismissSessionExpired();
+
+    const emailErr = validateEmail();
+    if (emailErr) {
+      setError(emailErr);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const challenge = await requestOtpLogin({
+        email: email.trim(),
+        remember_me: rememberMe,
+      });
+      setOtpChallenge(challenge);
+      setOtpCode("");
+      setSuccessMsg(challenge.message || "6-digit OTP sent to your email.");
+    } catch (err) {
+      setError(err.message || "Unable to request login OTP.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerifyOtpSubmit = async (e) => {
+    e.preventDefault();
+    setError("");
+    setSuccessMsg("");
+    const cleanOtp = otpCode.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setError("Please enter the 6-digit OTP code.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const loggedInUser = await completeOtpLogin({
+        challenge_token: otpChallenge.challenge_token,
+        otp_code: cleanOtp,
+        remember_me: rememberMe,
+      });
+      setSuccessMsg(`Welcome back, ${loggedInUser.full_name}. Opening FraudRing AI Home...`);
+      navigate("/dashboard", { replace: true });
+    } catch (err) {
+      setError(err.message || "Invalid or expired OTP code.");
     } finally {
       setSubmitting(false);
     }
@@ -100,12 +169,45 @@ export default function LoginPage() {
           </div>
           <div>
             <span className="auth-eyebrow">FraudRing AI • Security Gateway</span>
-            <h1>Sign in to Investigation Portal</h1>
+            <h1>
+              {otpChallenge ? "Verify One-Time Password" : "Sign in to Investigation Portal"}
+            </h1>
             <p className="auth-subtitle">
-              Role-verified access to payment network intelligence &amp; SHAP explainability.
+              {otpChallenge
+                ? `Enter the 6-digit security code issued for ${email.trim()}.`
+                : "Role-verified access to payment network intelligence & SHAP explainability."}
             </p>
           </div>
         </div>
+
+        {!otpChallenge && (
+          <div className="auth-step-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={loginMode === "password"}
+              className={`auth-step-tab ${loginMode === "password" ? "active" : ""}`}
+              onClick={() => {
+                setLoginMode("password");
+                setError("");
+              }}
+            >
+              Password Sign-In
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={loginMode === "otp"}
+              className={`auth-step-tab ${loginMode === "otp" ? "active" : ""}`}
+              onClick={() => {
+                setLoginMode("otp");
+                setError("");
+              }}
+            >
+              Email OTP Sign-In
+            </button>
+          </div>
+        )}
 
         {sessionExpired && (
           <div className="auth-alert auth-alert-warning" role="alert">
@@ -121,86 +223,202 @@ export default function LoginPage() {
           </div>
         )}
 
-        {error && (
-          <div className="auth-alert auth-alert-error" role="alert">
-            <AlertCircle size={16} />
-            <span>{error}</span>
+        {otpChallenge?.delivery_mode === "dev_outbox" && otpChallenge?.dev_otp && (
+          <div className="auth-alert auth-alert-warning" role="region" aria-label="Local Dev Login OTP">
+            <KeyRound size={16} />
+            <span>
+              Local Dev OTP (SMTP unconfigured):{" "}
+              <strong className="otp-dev-code">{otpChallenge.dev_otp}</strong>
+            </span>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="auth-form" noValidate>
-          <div className="auth-field">
-            <label htmlFor="login-email">Email Address</label>
-            <div className="auth-input-wrap">
-              <Mail size={16} className="auth-input-icon" />
-              <input
-                id="login-email"
-                type="email"
-                autoComplete="email"
-                placeholder="investigator@company.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
+        {error && (
+          <div className="auth-alert auth-alert-error" role="alert">
+            <AlertCircle size={16} />
+            <div>
+              <span>{error}</span>
+              {error.toLowerCase().includes("verify") && !otpChallenge && (
+                <div style={{ marginTop: "0.4rem" }}>
+                  <Link
+                    to="/resend-verification"
+                    state={{ email: email.trim() }}
+                    className="auth-inline-link strong"
+                  >
+                    Resend verification email &rarr;
+                  </Link>
+                </div>
+              )}
             </div>
           </div>
+        )}
 
-          <div className="auth-field">
-            <div className="auth-field-row">
-              <label htmlFor="login-password">Password</label>
-              <Link to="/forgot-password" className="auth-inline-link">
-                Forgot password?
-              </Link>
+        {otpChallenge ? (
+          <form onSubmit={handleVerifyOtpSubmit} className="auth-form" noValidate>
+            <div className="auth-field">
+              <label htmlFor="login-otp-code">6-Digit OTP Code</label>
+              <div className="auth-input-wrap">
+                <KeyRound size={16} className="auth-input-icon" />
+                <input
+                  id="login-otp-code"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoFocus
+                  placeholder="Enter 6-digit security code"
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  required
+                />
+              </div>
             </div>
-            <div className="auth-input-wrap">
-              <Lock size={16} className="auth-input-icon" />
-              <input
-                id="login-password"
-                type={showPassword ? "text" : "password"}
-                autoComplete="current-password"
-                placeholder="Enter your password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-              <button
-                type="button"
-                className="auth-eye-btn"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? "Hide password" : "Show password"}
-              >
-                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
+
+            <button type="submit" className="auth-submit-btn" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <span className="auth-btn-spinner" />
+                  <span>Verifying OTP...</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck size={16} />
+                  <span>Verify OTP &amp; Sign In</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="auth-oauth-btn"
+              onClick={() => {
+                setOtpChallenge(null);
+                setOtpCode("");
+                setError("");
+                setSuccessMsg("");
+              }}
+            >
+              <ArrowLeft size={15} />
+              <span>Back to Sign-In Options</span>
+            </button>
+          </form>
+        ) : loginMode === "password" ? (
+          <form onSubmit={handlePasswordSubmit} className="auth-form" noValidate>
+            <div className="auth-field">
+              <label htmlFor="login-email">Email Address</label>
+              <div className="auth-input-wrap">
+                <Mail size={16} className="auth-input-icon" />
+                <input
+                  id="login-email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="investigator@company.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+              </div>
             </div>
-          </div>
 
-          <div className="auth-options-row">
-            <label className="auth-checkbox-label">
-              <input
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(e) => setRememberMe(e.target.checked)}
-              />
-              <span>Remember me for 14 days</span>
-            </label>
-          </div>
+            <div className="auth-field">
+              <div className="auth-field-row">
+                <label htmlFor="login-password">Password</label>
+                <Link to="/forgot-password" className="auth-inline-link">
+                  Forgot password?
+                </Link>
+              </div>
+              <div className="auth-input-wrap">
+                <Lock size={16} className="auth-input-icon" />
+                <input
+                  id="login-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  className="auth-eye-btn"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </div>
 
-          <button type="submit" className="auth-submit-btn" disabled={submitting}>
-            {submitting ? (
-              <>
-                <span className="auth-btn-spinner" />
-                <span>Verifying credentials...</span>
-              </>
-            ) : (
-              <>
-                <LogIn size={16} />
-                <span>Sign In</span>
-              </>
-            )}
-          </button>
-        </form>
+            <div className="auth-options-row">
+              <label className="auth-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                />
+                <span>Remember me for 14 days</span>
+              </label>
+            </div>
 
-        {(firebaseConfigured || providers?.google_oauth_enabled) && (
+            <button type="submit" className="auth-submit-btn" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <span className="auth-btn-spinner" />
+                  <span>Verifying credentials...</span>
+                </>
+              ) : (
+                <>
+                  <LogIn size={16} />
+                  <span>Sign In</span>
+                </>
+              )}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleRequestEmailOtp} className="auth-form" noValidate>
+            <div className="auth-field">
+              <label htmlFor="otp-login-email">Verified Email Address</label>
+              <div className="auth-input-wrap">
+                <Mail size={16} className="auth-input-icon" />
+                <input
+                  id="otp-login-email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="investigator@company.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="auth-options-row">
+              <label className="auth-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                />
+                <span>Remember me for 14 days</span>
+              </label>
+            </div>
+
+            <button type="submit" className="auth-submit-btn" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <span className="auth-btn-spinner" />
+                  <span>Sending 6-Digit OTP...</span>
+                </>
+              ) : (
+                <>
+                  <KeyRound size={16} />
+                  <span>Send Login OTP</span>
+                </>
+              )}
+            </button>
+          </form>
+        )}
+
+        {!otpChallenge && (firebaseConfigured || providers?.google_oauth_enabled) && (
           <div className="auth-oauth-section">
             <div className="auth-divider">
               <span>OR CONTINUE WITH</span>
@@ -220,7 +438,7 @@ export default function LoginPage() {
                 try {
                   const loggedInUser = await loginWithGoogle(rememberMe);
                   setSuccessMsg(`Signed in via Google as ${loggedInUser.full_name}.`);
-                  navigate(getHomeRouteForRole(loggedInUser.role), { replace: true });
+                  navigate("/dashboard", { replace: true });
                 } catch (err) {
                   setError(err.message || "Google sign-in failed.");
                 } finally {

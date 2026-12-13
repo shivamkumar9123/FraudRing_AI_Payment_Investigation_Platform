@@ -33,11 +33,16 @@ import FraudNetworkPanel from "./components/FraudNetworkPanel";
 import AIAssistant from "./components/AIAssistant";
 import UserProfileMenu from "./components/UserProfileMenu";
 import ProtectedRoute from "./components/auth/ProtectedRoute";
+import PublicOnlyRoute from "./components/auth/PublicOnlyRoute";
 import RoleProtectedRoute from "./components/auth/RoleProtectedRoute";
-import { getHomeRouteForRole, useAuth } from "./context/AuthContext";
+import { useAuth } from "./context/AuthContext";
 import LoginPage from "./pages/LoginPage";
 import RegisterPage from "./pages/RegisterPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
+import ResetPasswordPage from "./pages/ResetPasswordPage";
+import VerifyEmailPage from "./pages/VerifyEmailPage";
+import VerificationPendingPage from "./pages/VerificationPendingPage";
+import ResendVerificationPage from "./pages/ResendVerificationPage";
 import AccessDeniedPage from "./pages/AccessDeniedPage";
 import UserDashboard from "./pages/UserDashboard";
 import AdminDashboard from "./pages/AdminDashboard";
@@ -515,7 +520,7 @@ function RoleHomeRedirect() {
       <div className="auth-shell">
         <div className="auth-loading-card">
           <div className="auth-spinner" />
-          <p>Loading FraudRing AI...</p>
+          <p>Checking authentication status...</p>
         </div>
       </div>
     );
@@ -523,19 +528,49 @@ function RoleHomeRedirect() {
   if (!isAuthenticated || !user) {
     return <Navigate to="/login" replace />;
   }
-  return <Navigate to={getHomeRouteForRole(user.role)} replace />;
+  if (!user.is_verified) {
+    return <Navigate to="/verification-pending" state={{ email: user.email }} replace />;
+  }
+  return <Navigate to="/dashboard" replace />;
 }
 
 export default function App() {
   return (
     <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/register" element={<RegisterPage />} />
+      <Route
+        path="/login"
+        element={
+          <PublicOnlyRoute>
+            <LoginPage />
+          </PublicOnlyRoute>
+        }
+      />
+      <Route
+        path="/register"
+        element={
+          <PublicOnlyRoute>
+            <RegisterPage />
+          </PublicOnlyRoute>
+        }
+      />
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
+      <Route path="/verification-pending" element={<VerificationPendingPage />} />
+      <Route path="/resend-verification" element={<ResendVerificationPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route path="/access-denied" element={<AccessDeniedPage />} />
 
       <Route
         path="/dashboard"
+        element={
+          <ProtectedRoute>
+            <FraudRingWorkspace />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/profile"
         element={
           <ProtectedRoute>
             <UserDashboard />

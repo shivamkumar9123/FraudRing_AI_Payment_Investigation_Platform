@@ -39,6 +39,9 @@ ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "15")
 REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
 REMEMBER_ME_REFRESH_DAYS = int(os.getenv("REMEMBER_ME_REFRESH_DAYS", "30"))
 PASSWORD_RESET_EXPIRE_MINUTES = int(os.getenv("PASSWORD_RESET_EXPIRE_MINUTES", "15"))
+EMAIL_VERIFICATION_EXPIRE_HOURS = int(os.getenv("EMAIL_VERIFICATION_EXPIRE_HOURS", "24"))
+OTP_EXPIRE_MINUTES = int(os.getenv("OTP_EXPIRE_MINUTES", "10"))
+OTP_MAX_ATTEMPTS = int(os.getenv("OTP_MAX_ATTEMPTS", "5"))
 
 
 def get_jwt_secret() -> str:
@@ -61,6 +64,48 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
 def hash_token(raw_token: str) -> str:
     """One-way SHA-256 digest for storing refresh & password-reset tokens safely."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def generate_otp_code(length: int = 6) -> str:
+    """Generate a cryptographically random numeric OTP code."""
+    upper = 10 ** length
+    return f"{secrets.randbelow(upper):0{length}d}"
+
+
+def hash_otp(user_id: str, purpose: str, otp_code: str) -> str:
+    """Domain-separated SHA-256 hash for numeric OTPs scoped to user and purpose."""
+    material = f"{user_id}:{purpose}:{otp_code.strip()}"
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def create_otp_challenge_token(
+    user_id: str,
+    email: str,
+    purpose: str,
+    remember_me: bool = False,
+    expires_delta: Optional[timedelta] = None,
+) -> Dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    delta = expires_delta or timedelta(minutes=OTP_EXPIRE_MINUTES)
+    exp = now + delta
+    jti = f"otp_{uuid.uuid4().hex}"
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "purpose": purpose,
+        "remember_me": bool(remember_me),
+        "type": "otp_challenge",
+        "jti": jti,
+        "iat": int(now.timestamp()),
+        "exp": int(exp.timestamp()),
+    }
+    token = jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+    return {
+        "token": token,
+        "jti": jti,
+        "expires_at": exp.isoformat(),
+        "expires_in": int(delta.total_seconds()),
+    }
 
 
 def create_access_token(
