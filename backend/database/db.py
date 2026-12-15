@@ -76,7 +76,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS otp_codes (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
-                purpose TEXT NOT NULL CHECK(purpose IN ('EMAIL_VERIFY', 'LOGIN_2FA', 'LOGIN_OTP')),
+                purpose TEXT NOT NULL CHECK(purpose IN ('EMAIL_VERIFY', 'LOGIN_2FA', 'LOGIN_OTP', 'PASSWORD_RESET')),
                 otp_hash TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
                 attempts INTEGER NOT NULL DEFAULT 0,
@@ -87,6 +87,35 @@ def init_db() -> None:
             )
             """
         )
+        otp_schema_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'otp_codes'"
+        ).fetchone()
+        if otp_schema_row and "'PASSWORD_RESET'" not in (otp_schema_row["sql"] or ""):
+            conn.execute("ALTER TABLE otp_codes RENAME TO _otp_codes_old")
+            conn.execute(
+                """
+                CREATE TABLE otp_codes (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    purpose TEXT NOT NULL CHECK(purpose IN ('EMAIL_VERIFY', 'LOGIN_2FA', 'LOGIN_OTP', 'PASSWORD_RESET')),
+                    otp_hash TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL DEFAULT 5,
+                    used INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO otp_codes (id, user_id, purpose, otp_hash, expires_at, attempts, max_attempts, used, created_at)
+                SELECT id, user_id, purpose, otp_hash, expires_at, attempts, max_attempts, used, created_at
+                FROM _otp_codes_old
+                """
+            )
+            conn.execute("DROP TABLE _otp_codes_old")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_otp_user_purpose ON otp_codes(user_id, purpose, used)")
 
         conn.execute(

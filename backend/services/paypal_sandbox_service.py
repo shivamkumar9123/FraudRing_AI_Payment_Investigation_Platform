@@ -40,6 +40,11 @@ async def get_access_token() -> str:
 
 
 async def create_sandbox_order(amount: float, currency: str = "USD") -> Dict[str, Any]:
+    frontend_url = (
+        os.getenv("FRONTEND_URL", "").strip()
+        or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+        or "http://127.0.0.1:8000"
+    ).rstrip("/")
     token = await get_access_token()
     payload = {
         "intent": "CAPTURE",
@@ -56,8 +61,8 @@ async def create_sandbox_order(amount: float, currency: str = "USD") -> Dict[str
             "brand_name": "FraudRing AI",
             "landing_page": "NO_PREFERENCE",
             "user_action": "PAY_NOW",
-            "return_url": "http://127.0.0.1:5173/paypal-success",
-            "cancel_url": "http://127.0.0.1:5173/paypal-cancel",
+            "return_url": f"{frontend_url}/paypal-success",
+            "cancel_url": f"{frontend_url}/paypal-cancel",
         },
     }
 

@@ -1,24 +1,34 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
   KeyRound,
   Lock,
   LogIn,
   Mail,
+  Send,
   ShieldCheck,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+
+function formatOtpTimer(totalSeconds) {
+  const safe = Math.max(0, totalSeconds);
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
 
 export default function LoginPage() {
   const {
     login,
     loginWithGoogle,
     requestOtpLogin,
+    resendOtpLogin,
     completeOtpLogin,
     isAuthenticated,
     user,
@@ -46,8 +56,20 @@ export default function LoginPage() {
   );
 
   // OTP challenge state (used for both 2FA on password login & passwordless Email OTP login)
-  const [otpChallenge, setOtpChallenge] = useState(null); // { challenge_token, purpose, expires_in, delivery_mode, dev_otp }
+  const [otpChallenge, setOtpChallenge] = useState(null); // { challenge_token, purpose, expires_in, resend_cooldown_seconds }
   const [otpCode, setOtpCode] = useState("");
+  const [otpExpiresLeft, setOtpExpiresLeft] = useState(0);
+  const [otpCooldownLeft, setOtpCooldownLeft] = useState(0);
+  const [resendingOtp, setResendingOtp] = useState(false);
+
+  useEffect(() => {
+    if (!otpChallenge || (otpExpiresLeft <= 0 && otpCooldownLeft <= 0)) return undefined;
+    const timer = setInterval(() => {
+      setOtpExpiresLeft((prev) => (prev > 0 ? prev - 1 : 0));
+      setOtpCooldownLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [otpChallenge, otpExpiresLeft, otpCooldownLeft]);
 
   useEffect(() => {
     if (isAuthenticated && user) {
@@ -93,6 +115,10 @@ export default function LoginPage() {
       if (result?.otp_required) {
         setOtpChallenge(result);
         setOtpCode("");
+        setOtpExpiresLeft(Number.isFinite(result.expires_in) ? result.expires_in : 300);
+        setOtpCooldownLeft(
+          Number.isFinite(result.resend_cooldown_seconds) ? result.resend_cooldown_seconds : 60
+        );
         setSuccessMsg(result.message || "Enter the 6-digit OTP sent to your email.");
         return;
       }
@@ -125,6 +151,10 @@ export default function LoginPage() {
       });
       setOtpChallenge(challenge);
       setOtpCode("");
+      setOtpExpiresLeft(Number.isFinite(challenge.expires_in) ? challenge.expires_in : 300);
+      setOtpCooldownLeft(
+        Number.isFinite(challenge.resend_cooldown_seconds) ? challenge.resend_cooldown_seconds : 60
+      );
       setSuccessMsg(challenge.message || "6-digit OTP sent to your email.");
     } catch (err) {
       setError(err.message || "Unable to request login OTP.");
@@ -133,10 +163,36 @@ export default function LoginPage() {
     }
   };
 
-  const handleVerifyOtpSubmit = async (e) => {
-    e.preventDefault();
+  const handleResendOtp = async () => {
+    if (!otpChallenge?.challenge_token || resendingOtp || submitting || otpCooldownLeft > 0) return;
     setError("");
     setSuccessMsg("");
+    setResendingOtp(true);
+    try {
+      const refreshed = await resendOtpLogin({ challenge_token: otpChallenge.challenge_token });
+      setOtpChallenge(refreshed);
+      setOtpCode("");
+      setOtpExpiresLeft(Number.isFinite(refreshed.expires_in) ? refreshed.expires_in : 300);
+      setOtpCooldownLeft(
+        Number.isFinite(refreshed.resend_cooldown_seconds) ? refreshed.resend_cooldown_seconds : 60
+      );
+      setSuccessMsg(refreshed.message || "A new 6-digit OTP has been sent to your email.");
+    } catch (err) {
+      setError(err.message || "Unable to resend OTP.");
+    } finally {
+      setResendingOtp(false);
+    }
+  };
+
+  const handleVerifyOtpSubmit = async (e) => {
+    e.preventDefault();
+    if (submitting || resendingOtp) return;
+    setError("");
+    setSuccessMsg("");
+    if (otpExpiresLeft <= 0) {
+      setError("This OTP code has expired. Please click Resend OTP.");
+      return;
+    }
     const cleanOtp = otpCode.trim();
     if (!/^\d{6}$/.test(cleanOtp)) {
       setError("Please enter the 6-digit OTP code.");
@@ -223,6 +279,20 @@ export default function LoginPage() {
           </div>
         )}
 
+        {otpChallenge && (
+          <div className="otp-timer-bar" role="status" aria-live="polite">
+            <span className={`otp-timer-pill ${otpExpiresLeft <= 0 ? "expired" : ""}`}>
+              <Clock size={14} />
+              {otpExpiresLeft > 0
+                ? `OTP expires in ${formatOtpTimer(otpExpiresLeft)}`
+                : "OTP expired — request a new code"}
+            </span>
+            {otpCooldownLeft > 0 && (
+              <span className="otp-timer-cooldown">Resend available in {otpCooldownLeft}s</span>
+            )}
+          </div>
+        )}
+
         {otpChallenge?.delivery_mode === "dev_outbox" && otpChallenge?.dev_otp && (
           <div className="auth-alert auth-alert-warning" role="region" aria-label="Local Dev Login OTP">
             <KeyRound size={16} />
@@ -233,12 +303,21 @@ export default function LoginPage() {
           </div>
         )}
 
+        {!otpChallenge && !error && loginMode === "otp" && providers?.smtp_configured === false && (
+          <div className="auth-alert auth-alert-warning" role="status">
+            <AlertCircle size={16} />
+            <span>
+              SMTP email is unconfigured in local dev; OTP requests will use local dev preview when enabled, or Password Sign-In / Google Sign-In work directly.
+            </span>
+          </div>
+        )}
+
         {error && (
           <div className="auth-alert auth-alert-error" role="alert">
             <AlertCircle size={16} />
             <div>
               <span>{error}</span>
-              {error.toLowerCase().includes("verify") && !otpChallenge && (
+              {error.toLowerCase().includes("verify") && !error.toLowerCase().includes("no account is registered") && !otpChallenge && (
                 <div style={{ marginTop: "0.4rem" }}>
                   <Link
                     to="/resend-verification"
@@ -246,6 +325,13 @@ export default function LoginPage() {
                     className="auth-inline-link strong"
                   >
                     Resend verification email &rarr;
+                  </Link>
+                </div>
+              )}
+              {error.toLowerCase().includes("no account is registered") && !otpChallenge && (
+                <div style={{ marginTop: "0.4rem" }}>
+                  <Link to="/register" className="auth-inline-link strong">
+                    Create an account &rarr;
                   </Link>
                 </div>
               )}
@@ -273,7 +359,11 @@ export default function LoginPage() {
               </div>
             </div>
 
-            <button type="submit" className="auth-submit-btn" disabled={submitting}>
+            <button
+              type="submit"
+              className="auth-submit-btn"
+              disabled={submitting || resendingOtp || otpExpiresLeft <= 0}
+            >
               {submitting ? (
                 <>
                   <span className="auth-btn-spinner" />
@@ -290,9 +380,28 @@ export default function LoginPage() {
             <button
               type="button"
               className="auth-oauth-btn"
+              disabled={resendingOtp || submitting || otpCooldownLeft > 0}
+              onClick={handleResendOtp}
+            >
+              <Send size={15} />
+              <span>
+                {resendingOtp
+                  ? "Sending New OTP..."
+                  : otpCooldownLeft > 0
+                    ? `Resend OTP (${otpCooldownLeft}s)`
+                    : "Resend 6-Digit OTP"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="auth-oauth-btn"
+              disabled={submitting || resendingOtp}
               onClick={() => {
                 setOtpChallenge(null);
                 setOtpCode("");
+                setOtpExpiresLeft(0);
+                setOtpCooldownLeft(0);
                 setError("");
                 setSuccessMsg("");
               }}

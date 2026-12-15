@@ -67,7 +67,9 @@ class ForgotPasswordRequest(BaseModel):
 
 
 class ResetPasswordRequest(BaseModel):
-    token: str = Field(..., min_length=16, max_length=256)
+    token: Optional[str] = Field(default=None, min_length=16, max_length=256)
+    email: Optional[EmailStr] = None
+    otp_code: Optional[str] = Field(default=None, pattern=r"^\d{6}$")
     new_password: str = Field(..., min_length=8, max_length=128)
     confirm_password: str = Field(..., min_length=8, max_length=128)
 
@@ -77,9 +79,13 @@ class ResetPasswordRequest(BaseModel):
         return _validate_strong_password(v)
 
     @model_validator(mode="after")
-    def verify_passwords_match(self):
+    def verify_passwords_and_credential(self):
         if self.new_password != self.confirm_password:
             raise ValueError("New password and confirmation do not match.")
+        has_token = bool((self.token or "").strip())
+        has_otp = bool(self.email and self.otp_code)
+        if not has_token and not has_otp:
+            raise ValueError("Provide either a password reset token or your email and 6-digit reset OTP.")
         return self
 
 
@@ -129,6 +135,8 @@ class RegisterResponse(BaseModel):
     message: str
     verification_required: bool = True
     delivery_mode: str = "smtp"
+    expires_in: int = 300
+    resend_cooldown_seconds: int = 60
     dev_verification_url: Optional[str] = None
     dev_otp: Optional[str] = None
     user: UserPublic
@@ -152,6 +160,10 @@ class RequestLoginOtpRequest(BaseModel):
     remember_me: bool = False
 
 
+class ResendLoginOtpRequest(BaseModel):
+    challenge_token: str = Field(..., min_length=16, max_length=2048)
+
+
 class VerifyLoginOtpRequest(BaseModel):
     challenge_token: str = Field(..., min_length=16, max_length=2048)
     otp_code: str = Field(..., pattern=r"^\d{6}$")
@@ -167,6 +179,7 @@ class OtpChallengeResponse(BaseModel):
     challenge_token: str
     purpose: str
     expires_in: int
+    resend_cooldown_seconds: int = 60
     delivery_mode: str = "smtp"
     dev_otp: Optional[str] = None
     message: str

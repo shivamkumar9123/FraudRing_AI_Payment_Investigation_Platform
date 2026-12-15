@@ -115,7 +115,7 @@ export default function UserDashboard() {
     }
     setOtpSaving(true);
     try {
-      const nextEnabled = !Boolean(user?.otp_enabled);
+      const nextEnabled = !user?.otp_enabled;
       const updated = await toggleOtp2FA({
         enabled: nextEnabled,
         current_password: otpPassword,

@@ -6,6 +6,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reload,
+  sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
@@ -61,6 +63,14 @@ export async function firebaseSignInEmail(email, password, rememberMe = false) {
   if (!auth) throw new Error("Firebase Web SDK is not configured.");
   await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
   const cred = await signInWithEmailAndPassword(auth, email, password);
+  await reload(cred.user);
+  if (!cred.user.emailVerified) {
+    await sendEmailVerification(cred.user).catch(() => {});
+    await signOut(auth);
+    throw new Error(
+      "Email verification required before signing in. A verification link was sent to your email address."
+    );
+  }
   const idToken = await cred.user.getIdToken(true);
   return { user: cred.user, idToken };
 }
@@ -71,8 +81,13 @@ export async function firebaseRegisterEmail(fullName, email, password) {
   if (fullName) {
     await firebaseUpdateProfile(cred.user, { displayName: fullName });
   }
-  const idToken = await cred.user.getIdToken(true);
-  return { user: cred.user, idToken };
+  await sendEmailVerification(cred.user);
+  await signOut(auth);
+  return {
+    email: cred.user.email,
+    full_name: fullName,
+    verificationSent: true,
+  };
 }
 
 export async function firebaseSignInGoogle(rememberMe = true) {

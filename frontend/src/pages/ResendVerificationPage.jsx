@@ -1,34 +1,30 @@
-import React, { useState } from "react";
-import { Link, useLocation } from "react-router-dom";
-import { AlertCircle, CheckCircle2, Mail, MailCheck, Send } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { AlertCircle, CheckCircle2, Mail, Send } from "lucide-react";
 import { resendVerificationEmail } from "../services/authApi";
-
-function toLocalVerifyPath(rawUrl) {
-  if (!rawUrl) return null;
-  try {
-    const parsed = new URL(rawUrl);
-    return `${parsed.pathname}${parsed.search}`;
-  } catch {
-    return rawUrl;
-  }
-}
 
 export default function ResendVerificationPage() {
   const location = useLocation();
+  const navigate = useNavigate();
   const [email, setEmail] = useState(location.state?.email || "");
   const [submitting, setSubmitting] = useState(false);
-  const [deliveryMode, setDeliveryMode] = useState("smtp");
-  const [devVerifyUrl, setDevVerifyUrl] = useState(null);
-  const [devOtp, setDevOtp] = useState(null);
+  const [cooldownLeft, setCooldownLeft] = useState(0);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    if (cooldownLeft <= 0) return undefined;
+    const timer = setInterval(() => {
+      setCooldownLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldownLeft]);
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting || cooldownLeft > 0) return;
     setError("");
     setMessage("");
-    setDevVerifyUrl(null);
-    setDevOtp(null);
     if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setError("Please enter a valid email address.");
       return;
@@ -36,18 +32,31 @@ export default function ResendVerificationPage() {
     setSubmitting(true);
     try {
       const res = await resendVerificationEmail(email.trim());
-      setMessage(res.message || "Verification email sent.");
-      setDeliveryMode(res.delivery_mode || "smtp");
-      setDevVerifyUrl(res.dev_verification_url || null);
-      setDevOtp(res.dev_otp || null);
+      setMessage(res.message || "Verification email and 6-digit OTP sent.");
+      const cooldown = Number.isFinite(res.resend_cooldown_seconds)
+        ? res.resend_cooldown_seconds
+        : 60;
+      setCooldownLeft(cooldown);
+      setTimeout(() => {
+        navigate("/verification-pending", {
+          replace: true,
+          state: {
+            email: email.trim(),
+            message: res.message || "Verification email and 6-digit OTP sent.",
+            delivery_mode: res.delivery_mode || "smtp",
+            dev_verification_url: res.dev_verification_url || null,
+            dev_otp: res.dev_otp || null,
+            expires_in: res.expires_in || 300,
+            resend_cooldown_seconds: cooldown,
+          },
+        });
+      }, 900);
     } catch (err) {
       setError(err.message || "Failed to resend verification email.");
     } finally {
       setSubmitting(false);
     }
   };
-
-  const localVerifyPath = toLocalVerifyPath(devVerifyUrl);
 
   return (
     <div className="auth-shell">
@@ -61,7 +70,7 @@ export default function ResendVerificationPage() {
             <span className="auth-eyebrow">FraudRing AI • Email Verification</span>
             <h1>Resend Verification Email</h1>
             <p className="auth-subtitle">
-              Generate a fresh time-limited verification link if your previous link expired or was not received.
+              Send a fresh 6-digit OTP code and verification link if your previous code expired or was not received.
             </p>
           </div>
         </div>
@@ -70,28 +79,6 @@ export default function ResendVerificationPage() {
           <div className="auth-alert auth-alert-success" role="status">
             <CheckCircle2 size={16} />
             <span>{message}</span>
-          </div>
-        )}
-
-        {deliveryMode === "dev_outbox" && (localVerifyPath || devOtp) && (
-          <div className="auth-alert auth-alert-warning">
-            <MailCheck size={18} style={{ flexShrink: 0, marginTop: "2px" }} />
-            <div style={{ width: "100%" }}>
-              <div style={{ fontWeight: 600, marginBottom: "0.35rem" }}>
-                Local Dev Mailbox
-              </div>
-              {devOtp && (
-                <div style={{ marginBottom: "0.55rem", fontSize: "0.85rem" }}>
-                  Verification OTP Code: <strong className="otp-dev-code">{devOtp}</strong>
-                </div>
-              )}
-              {localVerifyPath && (
-                <Link to={localVerifyPath} className="auth-submit-btn">
-                  <MailCheck size={15} />
-                  <span>Verify Email Now</span>
-                </Link>
-              )}
-            </div>
           </div>
         )}
 
@@ -118,9 +105,15 @@ export default function ResendVerificationPage() {
             </div>
           </div>
 
-          <button type="submit" className="auth-submit-btn" disabled={submitting}>
+          <button type="submit" className="auth-submit-btn" disabled={submitting || cooldownLeft > 0}>
             <Send size={15} />
-            <span>{submitting ? "Sending..." : "Send New Verification Link"}</span>
+            <span>
+              {submitting
+                ? "Sending..."
+                : cooldownLeft > 0
+                  ? `Resend Available in ${cooldownLeft}s`
+                  : "Send New Verification OTP & Link"}
+            </span>
           </button>
         </form>
 

@@ -31,6 +31,9 @@ class FakeSMTPServer:
     def ehlo(self):
         return (250, b"OK")
 
+    def noop(self):
+        return (250, b"OK")
+
     def has_extn(self, name: str) -> bool:
         return name.lower() == "starttls"
 
@@ -83,6 +86,9 @@ def auth_client(tmp_path, monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "development")
     monkeypatch.setenv("COOKIE_SECURE", "false")
     monkeypatch.setenv("REQUIRE_LOGIN_OTP", "false")
+    monkeypatch.setenv("AUTH_DEV_OUTBOX_ENABLED", "false")
+    monkeypatch.setenv("OTP_EXPIRE_MINUTES", "5")
+    monkeypatch.setenv("OTP_RESEND_COOLDOWN_SECONDS", "0")
     monkeypatch.setenv("SMTP_HOST", "smtp.example.org")
     monkeypatch.setenv("SMTP_PORT", "587")
     monkeypatch.setenv("SMTP_USER", "mailer@fraudring.org")
@@ -433,75 +439,52 @@ def test_password_reset_email_and_rate_limiting(auth_client, monkeypatch):
     )
 
 
-def test_smtp_missing_fails_honestly_on_register(tmp_path, monkeypatch):
-    """In production mode, registration strictly requires SMTP and never fakes email delivery."""
-    test_db = tmp_path / "test_no_smtp_prod.db"
-    monkeypatch.setattr(db_module, "DB_PATH", test_db)
-    monkeypatch.setenv("JWT_SECRET_KEY", "test_jwt_secret_key_for_fraudring_auth_suite_32bytes")
-    monkeypatch.setenv("ENVIRONMENT", "production")
-    monkeypatch.delenv("SMTP_HOST", raising=False)
-    monkeypatch.delenv("SMTP_USER", raising=False)
-    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
-    db_module.init_db()
-    reset_auth_rate_limiter()
+def test_smtp_missing_fails_honestly_in_dev_and_prod(tmp_path, monkeypatch):
+    """Both development and production modes require SMTP and never fake email delivery or return OTPs."""
+    for env_mode in ("development", "production"):
+        test_db = tmp_path / f"test_no_smtp_{env_mode}.db"
+        monkeypatch.setattr(db_module, "DB_PATH", test_db)
+        monkeypatch.setenv("JWT_SECRET_KEY", "test_jwt_secret_key_for_fraudring_auth_suite_32bytes")
+        monkeypatch.setenv("ENVIRONMENT", env_mode)
+        monkeypatch.setenv("AUTH_DEV_OUTBOX_ENABLED", "false")
+        for key in (
+            "SMTP_HOST",
+            "SMTP_USER",
+            "SMTP_USERNAME",
+            "SMTP_PASSWORD",
+            "SENDER_EMAIL",
+            "SMTP_FROM_EMAIL",
+        ):
+            monkeypatch.setenv(key, "")
+        db_module.init_db()
+        reset_auth_rate_limiter()
 
-    with TestClient(app) as client:
-        res = _register_user(client, email="nosmtp@fraudring.org")
-        assert res.status_code == 503
-        assert "email service is not configured" in res.json()["detail"].lower()
+        with TestClient(app) as client:
+            res = _register_user(client, email=f"nosmtp_{env_mode}@fraudring.org")
+            assert res.status_code == 503
+            body = res.json()
+            assert "email service is not configured" in body["detail"].lower()
+            assert "dev_otp" not in body
 
-    # Rollback ensures no orphaned half-created user remains
-    with db_module.get_connection() as conn:
-        row = conn.execute(
-            "SELECT * FROM users WHERE lower(email) = ?", ("nosmtp@fraudring.org",)
-        ).fetchone()
-    assert row is None
+            # Rollback ensures no orphaned half-created user remains
+            with db_module.get_connection() as conn:
+                row = conn.execute(
+                    "SELECT * FROM users WHERE lower(email) = ?",
+                    (f"nosmtp_{env_mode}@fraudring.org",),
+                ).fetchone()
+            assert row is None
 
-
-def test_local_dev_outbox_verification_flow_when_smtp_unconfigured(tmp_path, monkeypatch):
-    """
-    In local development mode without SMTP credentials, registration still creates an
-    unverified account (is_verified=0), blocks unverified login (403), and returns a
-    single-use dev_verification_url that genuinely validates the hashed token.
-    """
-    test_db = tmp_path / "test_dev_outbox.db"
-    monkeypatch.setattr(db_module, "DB_PATH", test_db)
-    monkeypatch.setenv("JWT_SECRET_KEY", "test_jwt_secret_key_for_fraudring_auth_suite_32bytes")
-    monkeypatch.setenv("ENVIRONMENT", "development")
-    monkeypatch.delenv("SMTP_STRICT", raising=False)
-    monkeypatch.delenv("SMTP_HOST", raising=False)
-    monkeypatch.delenv("SMTP_USER", raising=False)
-    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
-    db_module.init_db()
-    reset_auth_rate_limiter()
-
-    with TestClient(app) as client:
-        reg = _register_user(client, email="devoutbox@fraudring.org")
-        assert reg.status_code == 201, reg.text
-        data = reg.json()
-        assert data["delivery_mode"] == "dev_outbox"
-        assert data["user"]["is_verified"] is False
-        assert "/verify-email?token=" in (data.get("dev_verification_url") or "")
-
-        # Still strictly blocked from logging in before verifying!
-        blocked = client.post(
-            "/api/auth/login",
-            json={"email": "devoutbox@fraudring.org", "password": "SecurePass123!"},
-        )
-        assert blocked.status_code == 403
-
-        # Verify using the token from dev_verification_url
-        tok = data["dev_verification_url"].split("token=", 1)[1]
-        ver = client.post("/api/auth/verify-email", json={"token": tok})
-        assert ver.status_code == 200
-        assert ver.json()["user"]["is_verified"] is True
-
-        # Now login succeeds
-        ok = client.post(
-            "/api/auth/login",
-            json={"email": "devoutbox@fraudring.org", "password": "SecurePass123!"},
-        )
-        assert ok.status_code == 200
+            # Passwordless OTP request & password reset also honestly return 503 without faking email sent
+            otp_req = client.post(
+                "/api/auth/otp/request-login",
+                json={"email": f"nosmtp_{env_mode}@fraudring.org"},
+            )
+            assert otp_req.status_code == 503
+            fp_req = client.post(
+                "/api/auth/forgot-password",
+                json={"email": f"nosmtp_{env_mode}@fraudring.org"},
+            )
+            assert fp_req.status_code == 503
 
 
 def test_firebase_session_and_rs256_rbac_integration(auth_client, monkeypatch):
@@ -715,3 +698,218 @@ def test_two_factor_otp_login_and_passwordless_otp_login(auth_client):
         ).status_code
         == 200
     )
+
+
+def test_smtp_configuration_validation_and_error_handling(auth_client, monkeypatch):
+    client, _, _ = auth_client
+    from backend.auth.email_service import (
+        EmailDeliveryError,
+        validate_smtp_configuration,
+        verify_smtp_connection,
+    )
+
+    # Canonical env names (SMTP_USERNAME / SMTP_FROM_EMAIL / SMTP_TLS) validate and pass handshake
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_USERNAME", "security@fraudring.org")
+    monkeypatch.setenv("SMTP_PASSWORD", "app_password_16chars")
+    monkeypatch.setenv("SMTP_FROM_EMAIL", "security@fraudring.org")
+    monkeypatch.setenv("SMTP_TLS", "true")
+
+    diag = validate_smtp_configuration()
+    assert diag["configured"] is True
+    assert diag["tls_enabled"] is True
+    conn_res = verify_smtp_connection()
+    assert conn_res["ok"] is True
+    assert conn_res["host"] == "smtp.gmail.com"
+    assert conn_res["port"] == 587
+
+    # Invalid port and TLS flag are detected cleanly without exposing password
+    monkeypatch.setenv("SMTP_PORT", "99999")
+    monkeypatch.setenv("SMTP_TLS", "invalid_bool")
+    bad_diag = validate_smtp_configuration()
+    assert bad_diag["configured"] is False
+    assert "SMTP_PORT" in bad_diag["invalid_fields"]
+    assert "SMTP_TLS" in bad_diag["invalid_fields"]
+    assert "app_password_16chars" not in str(bad_diag)
+
+    # Restore valid config and simulate SMTPAuthenticationError -> sanitized 503 + rollback
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_TLS", "true")
+
+    class AuthFailSMTP(FakeSMTPServer):
+        def login(self, user: str, password: str):
+            raise smtplib.SMTPAuthenticationError(535, b"5.7.8 Username and Password not accepted")
+
+    monkeypatch.setattr(smtplib, "SMTP", lambda h, p, timeout=15: AuthFailSMTP([], h, p, timeout))
+    with pytest.raises(EmailDeliveryError) as exc_auth:
+        verify_smtp_connection()
+    assert "authentication failed" in str(exc_auth.value).lower()
+    assert "app_password_16chars" not in str(exc_auth.value)
+
+    fail_reg = _register_user(client, email="smtpauthfail@fraudring.org")
+    assert fail_reg.status_code == 503
+    assert "authentication failed" in fail_reg.json()["detail"].lower()
+
+    # Rollback ensures failed email send did not leave orphaned user
+    with db_module.get_connection() as conn:
+        assert (
+            conn.execute(
+                "SELECT id FROM users WHERE lower(email) = ?", ("smtpauthfail@fraudring.org",)
+            ).fetchone()
+            is None
+        )
+
+    # Simulate unavailable SMTP server (SMTPConnectError)
+    def _unavailable_smtp(h, p, timeout=15):
+        raise smtplib.SMTPConnectError(421, b"Service unavailable")
+
+    monkeypatch.setattr(smtplib, "SMTP", _unavailable_smtp)
+    down_reg = _register_user(client, email="smtpdown@fraudring.org")
+    assert down_reg.status_code == 503
+    assert "could not connect" in down_reg.json()["detail"].lower()
+
+
+def test_otp_expiry_resend_cooldown_recovery_and_anti_enumeration(auth_client, monkeypatch, caplog):
+    client, _, sent_inbox = auth_client
+    monkeypatch.setenv("OTP_EXPIRE_MINUTES", "5")
+    monkeypatch.setenv("OTP_RESEND_COOLDOWN_SECONDS", "60")
+
+    with caplog.at_level("DEBUG"):
+        # 1. Invalid email rejected by Pydantic validation (422)
+        bad_email = _register_user(client, email="not-an-email")
+        assert bad_email.status_code == 422
+
+        # 2. Register user -> 5m OTP emailed via SMTP; never exposed in JSON or logs
+        reg = _register_user(client, email="cooldown@fraudring.org")
+        assert reg.status_code == 201, reg.text
+        reg_json = reg.json()
+        assert reg_json["expires_in"] == 300
+        assert reg_json["resend_cooldown_seconds"] == 60
+        assert reg_json.get("dev_otp") is None
+        assert reg_json.get("dev_verification_url") is None
+        assert len(sent_inbox) == 1
+        otp1 = _extract_otp_from_email(sent_inbox[-1])
+        assert otp1 not in caplog.text
+        assert "fraudring ai" in sent_inbox[-1]["html"].lower()
+        assert "5 minutes" in sent_inbox[-1]["html"].lower()
+
+        # 3. Immediate resend blocked by 60-second cooldown (429)
+        too_fast = client.post("/api/auth/resend-verification", json={"email": "cooldown@fraudring.org"})
+        assert too_fast.status_code == 429
+        assert "wait" in too_fast.json()["detail"].lower()
+
+        # 4. Age previous OTP > 60s -> resend allowed, issues new OTP, invalidates old OTP
+        older_iso = (datetime.now(timezone.utc) - timedelta(seconds=65)).isoformat()
+        with db_module.get_connection() as conn:
+            conn.execute("UPDATE otp_codes SET created_at = ?", (older_iso,))
+            conn.commit()
+
+        resend_ok = client.post("/api/auth/resend-verification", json={"email": "cooldown@fraudring.org"})
+        assert resend_ok.status_code == 200
+        assert len(sent_inbox) == 2
+        otp2 = _extract_otp_from_email(sent_inbox[-1])
+        assert otp2 not in caplog.text
+
+        # Simulate expiry -> expired OTP rejected cleanly (400)
+        expired_iso = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+        with db_module.get_connection() as conn:
+            conn.execute("UPDATE otp_codes SET expires_at = ? WHERE used = 0", (expired_iso,))
+            conn.commit()
+        exp_verify = client.post(
+            "/api/auth/verify-otp",
+            json={"email": "cooldown@fraudring.org", "otp_code": otp2},
+        )
+        assert exp_verify.status_code == 400
+        assert "expired" in exp_verify.json()["detail"].lower()
+
+        # Verify cleanly after restoring fresh OTP resend (>60s old)
+        with db_module.get_connection() as conn:
+            conn.execute("UPDATE otp_codes SET created_at = ?", (older_iso,))
+            conn.commit()
+        resend_fresh = client.post("/api/auth/resend-verification", json={"email": "cooldown@fraudring.org"})
+        assert resend_fresh.status_code == 200
+        otp3 = _extract_otp_from_email(sent_inbox[-1])
+        ok_verify = client.post(
+            "/api/auth/verify-otp",
+            json={"email": "cooldown@fraudring.org", "otp_code": otp3},
+        )
+        assert ok_verify.status_code == 200
+        assert ok_verify.json()["user"]["is_verified"] is True
+
+        # 5. Unregistered email rejected before OTP issuance (404, no email sent)
+        before_anon = len(sent_inbox)
+        anon_req = client.post(
+            "/api/auth/otp/request-login",
+            json={"email": "doesnotexist@fraudring.org"},
+        )
+        assert anon_req.status_code == 404
+        assert "no account is registered" in anon_req.json()["detail"].lower()
+        assert len(sent_inbox) == before_anon
+
+        # 6. Login OTP + /api/auth/otp/resend enforces cooldown and rotates OTP
+        req_real = client.post(
+            "/api/auth/otp/request-login",
+            json={"email": "cooldown@fraudring.org"},
+        )
+        assert req_real.status_code == 200
+        chal1 = req_real.json()["challenge_token"]
+        fast_resend_login = client.post("/api/auth/otp/resend", json={"challenge_token": chal1})
+        assert fast_resend_login.status_code == 429
+
+        with db_module.get_connection() as conn:
+            conn.execute("UPDATE otp_codes SET created_at = ?", (older_iso,))
+            conn.commit()
+        resend_login = client.post("/api/auth/otp/resend", json={"challenge_token": chal1})
+        assert resend_login.status_code == 200
+        login_otp_new = _extract_otp_from_email(sent_inbox[-1])
+        done_login = client.post(
+            "/api/auth/otp/verify-login",
+            json={"challenge_token": resend_login.json()["challenge_token"], "otp_code": login_otp_new},
+        )
+        assert done_login.status_code == 200
+        assert done_login.json()["access_token"]
+
+        # 7. Password recovery via 6-digit PASSWORD_RESET OTP
+        fp = client.post("/api/auth/forgot-password", json={"email": "cooldown@fraudring.org"})
+        assert fp.status_code == 200
+        assert "dev_reset_url" not in fp.json()
+        reset_otp = _extract_otp_from_email(sent_inbox[-1])
+        assert reset_otp not in caplog.text
+
+        rp = client.post(
+            "/api/auth/reset-password",
+            json={
+                "email": "cooldown@fraudring.org",
+                "otp_code": reset_otp,
+                "new_password": "UpdatedPassword99!",
+                "confirm_password": "UpdatedPassword99!",
+            },
+        )
+        assert rp.status_code == 200
+
+        # Old OTP cannot be reused; new password works; old password fails
+        rp_reuse = client.post(
+            "/api/auth/reset-password",
+            json={
+                "email": "cooldown@fraudring.org",
+                "otp_code": reset_otp,
+                "new_password": "AnotherPassword99!",
+                "confirm_password": "AnotherPassword99!",
+            },
+        )
+        assert rp_reuse.status_code == 400
+        assert (
+            client.post(
+                "/api/auth/login",
+                json={"email": "cooldown@fraudring.org", "password": "SecurePass123!"},
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/api/auth/login",
+                json={"email": "cooldown@fraudring.org", "password": "UpdatedPassword99!"},
+            ).status_code
+            == 200
+        )

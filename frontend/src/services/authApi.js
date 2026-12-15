@@ -239,6 +239,20 @@ export async function requestLoginOtp({ email, remember_me }) {
   return data;
 }
 
+export async function resendLoginOtp({ challenge_token }) {
+  const res = await fetch(`${API_BASE}/api/auth/otp/resend`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ challenge_token }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(extractErrorMessage(data, "Unable to resend login OTP."));
+  }
+  return data;
+}
+
 export async function verifyLoginOtp({ challenge_token, otp_code, remember_me = false }) {
   const res = await fetch(`${API_BASE}/api/auth/otp/verify-login`, {
     method: "POST",
@@ -333,12 +347,16 @@ export async function forgotPassword(email) {
   return data;
 }
 
-export async function resetPassword({ token, new_password, confirm_password }) {
+export async function resetPassword({ token, email, otp_code, new_password, confirm_password }) {
+  const body = { new_password, confirm_password };
+  if (token) body.token = token;
+  if (email) body.email = email;
+  if (otp_code) body.otp_code = otp_code;
   const res = await fetch(`${API_BASE}/api/auth/reset-password`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token, new_password, confirm_password }),
+    body: JSON.stringify(body),
   });
   const data = await parseJsonSafe(res);
   if (!res.ok) throw new Error(extractErrorMessage(data, "Failed to reset password"));

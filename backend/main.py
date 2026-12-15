@@ -43,6 +43,7 @@ from backend.routes.auth import router as auth_router
 from backend.routes.admin import router as admin_router
 from backend.routes.rbac_dashboards import investigator_router, user_router
 from backend.auth.auth_service import bootstrap_admin_from_env
+from backend.auth.email_service import validate_smtp_configuration
 from backend.auth.firebase_service import get_firebase_status, init_firebase_admin
 from backend.database.db import get_connection, init_db
 from backend.services.transaction_data_service import (
@@ -137,6 +138,7 @@ def system_health():
         sqlite_ok = False
 
     fb_status = get_firebase_status()
+    smtp_diag = validate_smtp_configuration()
     active_store = "firestore" if fb_status["firestore_active"] else "sqlite"
     return {
         "status": "ok" if sqlite_ok else "degraded",
@@ -145,6 +147,11 @@ def system_health():
             "sqlite_connected": sqlite_ok,
             "firestore_connected": fb_status["firestore_active"],
             "firebase_project_id": fb_status["project_id"],
+        },
+        "smtp": {
+            "configured": smtp_diag["configured"],
+            "tls_enabled": smtp_diag["tls_enabled"],
+            "missing_fields": smtp_diag["missing_fields"],
         },
     }
 

@@ -40,8 +40,9 @@ REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
 REMEMBER_ME_REFRESH_DAYS = int(os.getenv("REMEMBER_ME_REFRESH_DAYS", "30"))
 PASSWORD_RESET_EXPIRE_MINUTES = int(os.getenv("PASSWORD_RESET_EXPIRE_MINUTES", "15"))
 EMAIL_VERIFICATION_EXPIRE_HOURS = int(os.getenv("EMAIL_VERIFICATION_EXPIRE_HOURS", "24"))
-OTP_EXPIRE_MINUTES = int(os.getenv("OTP_EXPIRE_MINUTES", "10"))
+OTP_EXPIRE_MINUTES = int(os.getenv("OTP_EXPIRE_MINUTES", "5"))
 OTP_MAX_ATTEMPTS = int(os.getenv("OTP_MAX_ATTEMPTS", "5"))
+OTP_RESEND_COOLDOWN_SECONDS = int(os.getenv("OTP_RESEND_COOLDOWN_SECONDS", "60"))
 
 
 def get_jwt_secret() -> str:
@@ -84,6 +85,7 @@ def create_otp_challenge_token(
     purpose: str,
     remember_me: bool = False,
     expires_delta: Optional[timedelta] = None,
+    noop: bool = False,
 ) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     delta = expires_delta or timedelta(minutes=OTP_EXPIRE_MINUTES)
@@ -94,6 +96,7 @@ def create_otp_challenge_token(
         "email": email,
         "purpose": purpose,
         "remember_me": bool(remember_me),
+        "noop": bool(noop),
         "type": "otp_challenge",
         "jti": jti,
         "iat": int(now.timestamp()),

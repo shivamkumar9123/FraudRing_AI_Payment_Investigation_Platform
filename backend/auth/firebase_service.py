@@ -174,6 +174,10 @@ def sync_firebase_user(
     snap = user_ref.get()
     admin_emails = _get_configured_admin_emails()
 
+    existing_verified = bool((snap.to_dict() or {}).get("is_verified", False)) if snap.exists else False
+    if not email_verified and not existing_verified:
+        raise PermissionError("Email verification required. Please verify your email address before signing in.")
+
     if snap.exists:
         data = snap.to_dict() or {}
         if not data.get("is_active", True):

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
@@ -85,6 +85,8 @@ export default function RegisterPage() {
             email: email.trim(),
             message: regRes?.message || "Verification email sent.",
             delivery_mode: regRes?.delivery_mode || "smtp",
+            expires_in: regRes?.expires_in || 300,
+            resend_cooldown_seconds: regRes?.resend_cooldown_seconds ?? 60,
             dev_verification_url: regRes?.dev_verification_url || null,
             dev_otp: regRes?.dev_otp || null,
           },

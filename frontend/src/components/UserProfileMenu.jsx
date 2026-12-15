@@ -5,7 +5,6 @@ import {
   LayoutDashboard,
   LogOut,
   Shield,
-  UserCheck,
   User as UserIcon,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";

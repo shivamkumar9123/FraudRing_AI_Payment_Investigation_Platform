@@ -14,6 +14,7 @@ from backend.auth.auth_service import (
     get_user_by_id,
 )
 from backend.auth.dependencies import require_roles
+from backend.auth.email_service import EmailDeliveryError, validate_smtp_configuration, verify_smtp_connection
 from backend.auth.firebase_service import (
     firebase_delete_user,
     firebase_get_audit_logs,
@@ -135,3 +136,18 @@ def api_admin_analytics():
         "network_summary": analysis.summary.model_dump(),
         "audit_logs": audit_logs,
     }
+
+
+@router.get("/smtp/status")
+def api_admin_smtp_status():
+    """Return non-sensitive SMTP configuration status for admin diagnostics."""
+    return validate_smtp_configuration()
+
+
+@router.post("/smtp/verify")
+def api_admin_smtp_verify():
+    """Verify live SMTP connectivity and TLS authentication without exposing credentials."""
+    try:
+        return verify_smtp_connection()
+    except EmailDeliveryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))

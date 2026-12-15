@@ -19,7 +19,9 @@ from backend.auth.auth_service import (
     logout_user,
     register_user,
     request_login_otp,
+    resend_login_otp,
     resend_verification_email,
+    reset_password_with_otp,
     reset_password_with_token,
     rotate_refresh_token,
     set_user_otp_2fa,
@@ -29,7 +31,7 @@ from backend.auth.auth_service import (
     verify_login_otp,
 )
 from backend.auth.dependencies import get_current_user
-from backend.auth.email_service import is_smtp_configured
+from backend.auth.email_service import is_smtp_configured, validate_smtp_configuration
 from backend.auth.firebase_service import (
     firebase_update_profile,
     get_firebase_project_id,
@@ -38,7 +40,11 @@ from backend.auth.firebase_service import (
     sync_firebase_user,
     verify_firebase_id_token,
 )
-from backend.auth.security import ACCESS_TOKEN_EXPIRE_MINUTES
+from backend.auth.security import (
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    OTP_EXPIRE_MINUTES,
+    OTP_RESEND_COOLDOWN_SECONDS,
+)
 from backend.schemas.auth import (
     AuthResponse,
     ChangePasswordRequest,
@@ -48,6 +54,7 @@ from backend.schemas.auth import (
     RegisterRequest,
     RegisterResponse,
     RequestLoginOtpRequest,
+    ResendLoginOtpRequest,
     ResendVerificationRequest,
     ResetPasswordRequest,
     ToggleOtp2FARequest,
@@ -159,10 +166,12 @@ def get_auth_providers():
         else None
     )
 
+    smtp_diag = validate_smtp_configuration()
     return {
         "password_auth": True,
         "otp_supported": True,
-        "smtp_configured": is_smtp_configured(),
+        "smtp_configured": smtp_diag["configured"],
+        "smtp_missing_fields": smtp_diag["missing_fields"],
         "firebase_enabled": fb_ready,
         "firebase_project_id": project_id,
         "firebase_config": public_fb_config,
@@ -220,18 +229,19 @@ def api_register(payload: RegisterRequest, request: Request):
             password=payload.password,
             ip_address=client_ip,
         )
-        mode = reg["delivery_mode"]
-        msg = (
-            "Verification email sent. Please verify your email before signing in."
-            if mode == "smtp"
-            else "Account created (pending verification). Local dev verification link generated below."
-        )
+        is_dev_box = reg["delivery_mode"] == "dev_outbox"
         return {
-            "message": msg,
+            "message": (
+                "Account created (pending verification). Verify via the local verification link or 6-digit OTP below."
+                if is_dev_box
+                else "Verification email and 6-digit OTP sent. Please verify your email before signing in."
+            ),
             "verification_required": True,
-            "delivery_mode": mode,
-            "dev_verification_url": reg.get("dev_verification_url"),
-            "dev_otp": reg.get("dev_otp"),
+            "delivery_mode": reg["delivery_mode"],
+            "expires_in": reg["expires_in"],
+            "resend_cooldown_seconds": reg["resend_cooldown_seconds"],
+            "dev_verification_url": reg.get("dev_verification_url") if is_dev_box else None,
+            "dev_otp": reg.get("dev_otp") if is_dev_box else None,
             "user": reg["user"],
         }
     except AuthError as exc:
@@ -311,6 +321,19 @@ def api_request_login_otp(payload: RequestLoginOtpRequest, request: Request):
         return request_login_otp(
             email=payload.email,
             remember_me=payload.remember_me,
+            ip_address=client_ip,
+        )
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.post("/otp/resend", response_model=OtpChallengeResponse)
+def api_resend_login_otp(payload: ResendLoginOtpRequest, request: Request):
+    _enforce_auth_rate_limit(request, "otp-resend")
+    client_ip = request.client.host if request.client else ""
+    try:
+        return resend_login_otp(
+            challenge_token=payload.challenge_token,
             ip_address=client_ip,
         )
     except AuthError as exc:
@@ -453,12 +476,17 @@ def api_forgot_password(payload: ForgotPasswordRequest, request: Request):
     except AuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
     resp = {
-        "message": "If an active account matches that email, a password reset email has been sent."
+        "message": "If an active account matches that email, a password reset email and 6-digit recovery OTP have been sent.",
+        "expires_in": reset_info["expires_in"] if reset_info else OTP_EXPIRE_MINUTES * 60,
+        "resend_cooldown_seconds": (
+            reset_info["resend_cooldown_seconds"] if reset_info else OTP_RESEND_COOLDOWN_SECONDS
+        ),
     }
-    if reset_info and reset_info.get("delivery_mode") == "dev_outbox" and reset_info.get("dev_reset_url"):
+    if reset_info and reset_info.get("delivery_mode") == "dev_outbox":
         resp["delivery_mode"] = "dev_outbox"
-        resp["dev_reset_url"] = reset_info["dev_reset_url"]
-        resp["message"] = "Local dev password reset link generated (SMTP not configured in .env)."
+        resp["dev_reset_url"] = reset_info.get("dev_reset_url")
+        resp["dev_otp"] = reset_info.get("dev_otp")
+        resp["message"] = "Local dev password reset credentials generated below."
     return resp
 
 
@@ -466,7 +494,15 @@ def api_forgot_password(payload: ForgotPasswordRequest, request: Request):
 def api_reset_password(payload: ResetPasswordRequest, request: Request):
     client_ip = request.client.host if request.client else ""
     try:
-        reset_password_with_token(payload.token, payload.new_password, ip_address=client_ip)
+        if payload.token and payload.token.strip():
+            reset_password_with_token(payload.token, payload.new_password, ip_address=client_ip)
+        else:
+            reset_password_with_otp(
+                email=payload.email,
+                otp_code=payload.otp_code,
+                new_password=payload.new_password,
+                ip_address=client_ip,
+            )
         return {"message": "Password has been reset successfully. You may now sign in."}
     except AuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)

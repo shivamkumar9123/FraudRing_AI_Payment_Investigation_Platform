@@ -10,6 +10,7 @@ import {
   registerSessionExpiredHandler,
   registerUser,
   requestLoginOtp,
+  resendLoginOtp,
   verifyLoginOtp,
   exchangeFirebaseSession,
 } from "../services/authApi";
@@ -128,6 +129,11 @@ export function AuthProvider({ children }) {
     return requestLoginOtp({ email, remember_me });
   }, []);
 
+  const resendOtpLogin = useCallback(async ({ challenge_token }) => {
+    setSessionExpired(false);
+    return resendLoginOtp({ challenge_token });
+  }, []);
+
   const completeOtpLogin = useCallback(async ({ challenge_token, otp_code, remember_me }) => {
     setSessionExpired(false);
     const data = await verifyLoginOtp({ challenge_token, otp_code, remember_me });
@@ -145,14 +151,21 @@ export function AuthProvider({ children }) {
 
   const register = useCallback(async (payload) => {
     if (isFirebaseConfigured()) {
-      const { idToken } = await firebaseRegisterEmail(
+      const fbReg = await firebaseRegisterEmail(
         payload.full_name,
         payload.email,
         payload.password
       );
-      const data = await exchangeFirebaseSession(idToken, payload.full_name, false);
-      await firebaseSignOut();
-      return data.user;
+      return {
+        verification_required: true,
+        delivery_mode: "firebase",
+        message: "Firebase verification email sent. Please open the link in your inbox before signing in.",
+        user: {
+          email: fbReg.email,
+          full_name: fbReg.full_name,
+          is_verified: false,
+        },
+      };
     }
     return registerUser(payload);
   }, []);
@@ -198,6 +211,7 @@ export function AuthProvider({ children }) {
       login,
       loginWithGoogle,
       requestOtpLogin,
+      resendOtpLogin,
       completeOtpLogin,
       register,
       sendPasswordReset,
@@ -215,6 +229,7 @@ export function AuthProvider({ children }) {
       login,
       loginWithGoogle,
       requestOtpLogin,
+      resendOtpLogin,
       completeOtpLogin,
       register,
       sendPasswordReset,
