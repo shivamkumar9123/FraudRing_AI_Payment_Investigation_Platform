@@ -316,11 +316,14 @@ def test_login_jwt_validation_expiration_refresh_and_logout(auth_client):
     )
 
     # Refresh rotation + reuse detection
-    ref_res = client.post("/api/auth/refresh", cookies={REFRESH_COOKIE_NAME: old_refresh})
+    client.cookies.set(REFRESH_COOKIE_NAME, old_refresh)
+    ref_res = client.post("/api/auth/refresh")
     assert ref_res.status_code == 200, ref_res.text
     new_refresh = ref_res.cookies.get(REFRESH_COOKIE_NAME)
     assert new_refresh and new_refresh != old_refresh
-    assert client.post("/api/auth/refresh", cookies={REFRESH_COOKIE_NAME: old_refresh}).status_code == 401
+    client.cookies.set(REFRESH_COOKIE_NAME, old_refresh)
+    assert client.post("/api/auth/refresh").status_code == 401
+    client.cookies.clear()
 
     # Logout blacklists access token
     relogin = client.post(

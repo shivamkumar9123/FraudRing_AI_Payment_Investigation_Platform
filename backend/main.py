@@ -2,6 +2,7 @@ import os
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, UploadFile, File, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -61,19 +62,21 @@ from backend.services.paypal_sandbox_service import (
     capture_sandbox_order,
 )
 
-app = FastAPI(
-    title="FraudRing AI",
-    description="Detecting the connections behind payment fraud.",
-    version="1.0.0",
-)
-
-
-@app.on_event("startup")
-def warm_models_on_startup():
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
     init_db()
     init_firebase_admin()
     bootstrap_admin_from_env()
     preload_all_models()
+    yield
+
+
+app = FastAPI(
+    title="FraudRing AI",
+    description="Detecting the connections behind payment fraud.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
 
 
 # Enable explicit CORS origins so HTTP-only refresh cookies work in dev and production
